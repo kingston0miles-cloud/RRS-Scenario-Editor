@@ -1,5 +1,6 @@
 #include    "scenario/project.h"
 
+#include    <QCryptographicHash>
 #include    <QDir>
 #include    <QFile>
 #include    <QFileInfo>
@@ -7,6 +8,7 @@
 #include    <QJsonDocument>
 #include    <QJsonObject>
 #include    <QSaveFile>
+#include    <QSet>
 
 #include    <algorithm>
 
@@ -58,6 +60,10 @@ QJsonObject timetableToJson(const Timetable &tt)
     o["end_traj"] = tt.endTrajectory;
     o["end_coord"] = tt.endCoord;
     o["total_extra_min"] = tt.totalExtraMin;
+    o["source_xml_b64"] = QString::fromLatin1(tt.sourceXml.toBase64());
+    o["source_xml_sha256"] = tt.sourceXmlSha256;
+    o["source_semantic_sha256"] = tt.sourceSemanticSha256;
+    o["has_unknown_xml"] = tt.hasUnknownXml;
 
     QJsonArray stations;
 
@@ -104,6 +110,10 @@ Timetable timetableFromJson(const QJsonObject &o)
     tt.endTrajectory = o["end_traj"].toString();
     tt.endCoord = o["end_coord"].toDouble();
     tt.totalExtraMin = o["total_extra_min"].toDouble();
+    tt.sourceXml = QByteArray::fromBase64(o["source_xml_b64"].toString().toLatin1());
+    tt.sourceXmlSha256 = o["source_xml_sha256"].toString();
+    tt.sourceSemanticSha256 = o["source_semantic_sha256"].toString();
+    tt.hasUnknownXml = o["has_unknown_xml"].toBool();
 
     for (const QJsonValue &v : o["stations"].toArray())
     {
@@ -285,7 +295,7 @@ int suggestStartTime(const Scenario &scenario)
 static QJsonObject buildProject(const QString &path, const ProjectInfo &info,
                                 const Scenario &scenario)
 {
-    QJsonObject root;
+    QJsonObject root = info.extraProjectFields;
 
     root["format"] = QStringLiteral("rrs-scenario-editor-project");
     root["version"] = FORMAT_VERSION;
@@ -300,6 +310,9 @@ static QJsonObject buildProject(const QString &path, const ProjectInfo &info,
     root["scenario_name"] = info.scenarioName;
     root["description"] = info.description;
     root["start_time"] = info.startTime;
+    root["time_mode"] = static_cast<int>(info.timeMode);
+    root["start_date"] = info.startDate.isValid() ? info.startDate.toString(Qt::ISODate) : QString();
+    root["target_rrs_version"] = info.targetRrsVersion;
     root["exported_main_sha256"] = info.exportedMainSha256;
     root["exported_at"] = info.exportedAt;
 
@@ -313,6 +326,32 @@ static QJsonObject buildProject(const QString &path, const ProjectInfo &info,
     root["events"] = events;
     root["opaque_pre"] = QJsonArray::fromStringList(info.opaquePre);
     root["opaque_post"] = QJsonArray::fromStringList(info.opaquePost);
+
+    QJsonObject source;
+    const QByteArray originalLuaBytes = info.sourceDocument.originalLuaBytes.isEmpty()
+        ? info.sourceDocument.originalLua.toUtf8() : info.sourceDocument.originalLuaBytes;
+    source["original_lua_b64"] = QString::fromLatin1(originalLuaBytes.toBase64());
+    source["original_lua_sha256"] = info.sourceDocument.originalLuaSha256;
+    source["baseline_model_sha256"] = info.sourceDocument.baselineModelSha256;
+    source["has_opaque_lua"] = info.sourceDocument.hasOpaqueLua;
+    source["has_opaque_xml"] = info.sourceDocument.hasOpaqueXml;
+    source["warnings"] = QJsonArray::fromStringList(info.sourceDocument.warnings);
+    QJsonArray sourceNodes;
+    for (const SourceNode &node : info.sourceDocument.nodes)
+    {
+        QJsonObject no;
+        no["id"] = node.id;
+        no["source_path"] = node.sourcePath;
+        no["order"] = node.order;
+        no["start"] = node.startOffset;
+        no["end"] = node.endOffset;
+        no["line"] = node.line;
+        no["raw"] = node.rawText;
+        no["dependencies"] = QJsonArray::fromStringList(node.dependencies);
+        sourceNodes.append(no);
+    }
+    source["nodes"] = sourceNodes;
+    root["source_document"] = source;
 
     QJsonArray trains;
 
@@ -398,6 +437,25 @@ QByteArray projectSnapshot(const ProjectInfo &info, const Scenario &scenario)
     return QJsonDocument(buildProject(QString(), copy, scenario)).toJson(QJsonDocument::Compact);
 }
 
+QString sourceModelFingerprint(const ProjectInfo &info, const Scenario &scenario)
+{
+    ProjectInfo copy = info;
+    const QString sourceRouteDir = copy.routeDir;
+    const QString sourceGameRoot = copy.gameRoot;
+    copy.routeDir.clear();
+    copy.gameRoot.clear();
+    copy.scenarioName.clear();
+    copy.description.clear();
+    copy.exportedMainSha256.clear();
+    copy.exportedAt = -1;
+    copy.sourceDocument.baselineModelSha256.clear();
+    QJsonObject root = buildProject(QString(), copy, scenario);
+    root["_source_route_identity"] = sourceRouteDir;
+    root["_source_game_identity"] = sourceGameRoot;
+    const QByteArray data = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+}
+
 bool saveProject(const QString &path, const ProjectInfo &info, const Scenario &scenario,
                  QString *error)
 {
@@ -465,6 +523,14 @@ static bool projectFromJsonObject(const QJsonObject &root, const QString &base_p
     pi.scenarioName = root["scenario_name"].toString();
     pi.description = root["description"].toString();
     pi.startTime = root["start_time"].toInt(-1);
+    const int timeMode = root["time_mode"].toInt(pi.startTime < 0 ? 0 : 1);
+    if (timeMode >= static_cast<int>(ScenarioTimeMode::Automatic)
+        && timeMode <= static_cast<int>(ScenarioTimeMode::DateTime))
+    {
+        pi.timeMode = static_cast<ScenarioTimeMode>(timeMode);
+    }
+    pi.startDate = QDate::fromString(root["start_date"].toString(), Qt::ISODate);
+    pi.targetRrsVersion = root["target_rrs_version"].toString(QStringLiteral("v1.10.0-devel"));
     pi.exportedMainSha256 = root["exported_main_sha256"].toString();
     pi.exportedAt = static_cast<qint64>(root["exported_at"].toDouble(-1));
 
@@ -481,6 +547,46 @@ static bool projectFromJsonObject(const QJsonObject &root, const QString &base_p
     for (const QJsonValue &v : root["opaque_post"].toArray())
     {
         pi.opaquePost << v.toString();
+    }
+
+    const QJsonObject source = root["source_document"].toObject();
+    pi.sourceDocument.originalLuaBytes = QByteArray::fromBase64(source["original_lua_b64"].toString().toLatin1());
+    pi.sourceDocument.originalLua = QString::fromUtf8(pi.sourceDocument.originalLuaBytes);
+    pi.sourceDocument.originalLuaSha256 = source["original_lua_sha256"].toString();
+    pi.sourceDocument.baselineModelSha256 = source["baseline_model_sha256"].toString();
+    pi.sourceDocument.hasOpaqueLua = source["has_opaque_lua"].toBool(!pi.opaquePre.isEmpty() || !pi.opaquePost.isEmpty());
+    pi.sourceDocument.hasOpaqueXml = source["has_opaque_xml"].toBool();
+    for (const QJsonValue &v : source["warnings"].toArray())
+    {
+        pi.sourceDocument.warnings << v.toString();
+    }
+    for (const QJsonValue &v : source["nodes"].toArray())
+    {
+        const QJsonObject no = v.toObject();
+        SourceNode node;
+        node.id = no["id"].toString();
+        node.sourcePath = no["source_path"].toString();
+        node.order = no["order"].toInt(-1);
+        node.startOffset = no["start"].toInt(-1);
+        node.endOffset = no["end"].toInt(-1);
+        node.line = no["line"].toInt(-1);
+        node.rawText = no["raw"].toString();
+        for (const QJsonValue &d : no["dependencies"].toArray()) node.dependencies << d.toString();
+        pi.sourceDocument.nodes << node;
+    }
+
+    static const QSet<QString> knownRootKeys = {
+        QStringLiteral("format"), QStringLiteral("version"), QStringLiteral("route_dir"),
+        QStringLiteral("route_dir_rel"), QStringLiteral("game_root"), QStringLiteral("game_root_rel"),
+        QStringLiteral("scenario_name"), QStringLiteral("description"), QStringLiteral("start_time"),
+        QStringLiteral("time_mode"), QStringLiteral("start_date"), QStringLiteral("target_rrs_version"),
+        QStringLiteral("exported_main_sha256"), QStringLiteral("exported_at"), QStringLiteral("events"),
+        QStringLiteral("opaque_pre"), QStringLiteral("opaque_post"), QStringLiteral("source_document"),
+        QStringLiteral("trains")
+    };
+    for (auto it = root.constBegin(); it != root.constEnd(); ++it)
+    {
+        if (!knownRootKeys.contains(it.key())) pi.extraProjectFields.insert(it.key(), it.value());
     }
 
     Scenario sc;

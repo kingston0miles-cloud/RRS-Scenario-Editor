@@ -4,6 +4,7 @@
 #include    "catalog/catalog-data.h"
 #include    "scenario/footprint.h"
 
+#include    <QByteArray>
 #include    <QString>
 #include    <QStringList>
 #include    <QVector>
@@ -80,11 +81,20 @@ struct Timetable
 
     /// Движение головы поезда, для проверки пересечений
     QVector<TimetableSample> samples;
+
+    /// Исходный XML расписания. Нужен для сохранения неизвестных элементов/атрибутов.
+    QByteArray sourceXml;
+    QString sourceXmlSha256;
+    QString sourceSemanticSha256;
+    bool hasUnknownXml = false;
 };
 
 //------------------------------------------------------------------------------
 // Закреплённая промежуточная станция трассы графика («через станцию»)
 //------------------------------------------------------------------------------
+/// Стабильный отпечаток распознанной части расписания (без исходного XML).
+QString timetableSemanticFingerprint(const Timetable &timetable);
+
 struct TripPin
 {
     /// Имя станции из маршрута

@@ -42,6 +42,9 @@
 #include    "scenario/pathfinder.h"
 #include    <QStandardPaths>
 #include    <QStatusBar>
+#include    <QToolBar>
+#include    <QTabWidget>
+#include    <QStyle>
 
 namespace rse
 {
@@ -63,7 +66,46 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
     setWindowTitle(tr("Редактор сценариев RRS"));
-    resize(1280, 760);
+    resize(1440, 900);
+
+    // Stage 40: restrained desktop-workstation visual system. Keep native Qt
+    // controls and platform behavior; style only hierarchy, spacing and states.
+    setStyleSheet(QStringLiteral(R"(
+        QMainWindow { background: #f3f5f8; }
+        QMenuBar { background: #ffffff; border-bottom: 1px solid #dce2e9; padding: 3px 6px; }
+        QMenuBar::item { padding: 6px 10px; border-radius: 4px; }
+        QMenuBar::item:selected { background: #e9eff7; }
+        QMenu { background: #ffffff; border: 1px solid #cfd7e2; padding: 5px; }
+        QMenu::item { padding: 6px 28px 6px 24px; border-radius: 3px; }
+        QMenu::item:selected { background: #e8f0fb; color: #173b66; }
+        QToolBar { background: #ffffff; border: none; border-bottom: 1px solid #dce2e9; spacing: 5px; padding: 5px 8px; }
+        QToolBar QToolButton { padding: 6px 9px; border: 1px solid transparent; border-radius: 5px; color: #263445; }
+        QToolBar QToolButton:hover { background: #edf2f8; border-color: #d7e0eb; }
+        QToolBar QToolButton:pressed { background: #dce8f6; }
+        QDockWidget { color: #243247; font-weight: 600; }
+        QDockWidget::title { background: #e9edf3; border: 1px solid #d7dee8; padding: 8px 10px; text-align: left; }
+        QDockWidget::close-button, QDockWidget::float-button { border: none; padding: 2px; }
+        QTabBar::tab { background: #e9edf3; color: #526174; padding: 7px 14px; border: 1px solid #d7dee8; border-bottom: none; }
+        QTabBar::tab:selected { background: #ffffff; color: #173b66; font-weight: 600; }
+        QTreeWidget, QTableWidget, QListWidget { background: #ffffff; alternate-background-color: #f6f8fb; border: 1px solid #dce2e9; border-radius: 5px; selection-background-color: #dceafb; selection-color: #172f4d; outline: 0; }
+        QHeaderView::section { background: #eef2f6; color: #526174; padding: 7px 8px; border: none; border-right: 1px solid #dce2e9; border-bottom: 1px solid #dce2e9; font-weight: 600; }
+        QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTimeEdit, QDateEdit { background: #ffffff; border: 1px solid #cbd4df; border-radius: 5px; padding: 6px 8px; selection-background-color: #3976b9; }
+        QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QTimeEdit:focus, QDateEdit:focus { border: 1px solid #3976b9; }
+        QPushButton { background: #ffffff; color: #263445; border: 1px solid #cbd4df; border-radius: 5px; padding: 6px 11px; min-height: 20px; }
+        QPushButton:hover { background: #f2f6fb; border-color: #9fb3ca; }
+        QPushButton:pressed { background: #e2ebf5; }
+        QPushButton:default { background: #285f98; color: #ffffff; border-color: #285f98; }
+        QPushButton:default:hover { background: #1f527f; }
+        QPushButton:disabled { color: #9aa5b2; background: #f0f2f5; border-color: #e0e4e9; }
+        QStatusBar { background: #ffffff; border-top: 1px solid #dce2e9; color: #526174; }
+        QStatusBar::item { border: none; }
+        QSplitter::handle { background: #dce2e9; }
+        QToolTip { background: #263445; color: #ffffff; border: 1px solid #263445; padding: 5px 7px; }
+    )"));
+
+    setDockOptions(QMainWindow::AllowNestedDocks | QMainWindow::AllowTabbedDocks
+                   | QMainWindow::AnimatedDocks | QMainWindow::GroupedDragging);
+    setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
 
     // Панель шагов «маршрут → составы → … → экспорт» над картой (аудит 1.3)
     auto *central = new QWidget(this);
@@ -87,6 +129,7 @@ MainWindow::MainWindow(QWidget *parent)
     stock_dock_ = new QDockWidget(tr("Подвижной состав"), this);
     stock_dock_->setObjectName(QStringLiteral("rollingStockDock"));
     stock_dock_->setWidget(stock_panel_);
+    stock_dock_->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable | QDockWidget::DockWidgetClosable);
     stock_dock_->setMinimumWidth(360);
     addDockWidget(Qt::RightDockWidgetArea, stock_dock_);
 
@@ -99,6 +142,7 @@ MainWindow::MainWindow(QWidget *parent)
     trains_dock_ = new QDockWidget(tr("Поезда сценария"), this);
     trains_dock_->setObjectName(QStringLiteral("trainsDock"));
     trains_dock_->setWidget(trains_panel_);
+    trains_dock_->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable | QDockWidget::DockWidgetClosable);
     addDockWidget(Qt::BottomDockWidgetArea, trains_dock_);
     resizeDocks({ trains_dock_ }, { 170 }, Qt::Vertical);
 
@@ -108,6 +152,7 @@ MainWindow::MainWindow(QWidget *parent)
     events_dock_ = new QDockWidget(tr("События сценария"), this);
     events_dock_->setObjectName(QStringLiteral("eventsDock"));
     events_dock_->setWidget(events_panel_);
+    events_dock_->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable | QDockWidget::DockWidgetClosable);
     addDockWidget(Qt::BottomDockWidgetArea, events_dock_);
     tabifyDockWidget(trains_dock_, events_dock_);
 
@@ -115,6 +160,7 @@ MainWindow::MainWindow(QWidget *parent)
     auto_events_dock_ = new QDockWidget(tr("События по графикам (авто)"), this);
     auto_events_dock_->setObjectName(QStringLiteral("autoEventsDock"));
     auto_events_dock_->setWidget(auto_events_panel_);
+    auto_events_dock_->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable | QDockWidget::DockWidgetClosable);
     addDockWidget(Qt::BottomDockWidgetArea, auto_events_dock_);
     tabifyDockWidget(events_dock_, auto_events_dock_);
     trains_dock_->raise();
@@ -187,6 +233,7 @@ MainWindow::MainWindow(QWidget *parent)
     catalog_.loadManualModules(manualModulesPath());
 
     createActions();
+    createMainToolBar();
     restoreWindowState();
     markClean();
     updateInfo();
@@ -284,13 +331,63 @@ void MainWindow::createActions()
 }
 
 //------------------------------------------------------------------------------
+// Основная панель команд: только частые действия, без дублирования всей ленты меню
+//------------------------------------------------------------------------------
+void MainWindow::createMainToolBar()
+{
+    main_toolbar_ = addToolBar(tr("Основные действия"));
+    main_toolbar_->setObjectName(QStringLiteral("mainToolBar"));
+    main_toolbar_->setMovable(true);
+    main_toolbar_->setFloatable(false);
+    main_toolbar_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    main_toolbar_->setIconSize(QSize(18, 18));
+
+    if (open_route_action_)
+    {
+        open_route_action_->setIcon(style()->standardIcon(QStyle::SP_DirOpenIcon));
+        main_toolbar_->addAction(open_route_action_);
+    }
+    if (save_project_action_)
+    {
+        save_project_action_->setIcon(style()->standardIcon(QStyle::SP_DialogSaveButton));
+        main_toolbar_->addAction(save_project_action_);
+    }
+
+    main_toolbar_->addSeparator();
+    if (undo_action_)
+    {
+        undo_action_->setIcon(style()->standardIcon(QStyle::SP_ArrowBack));
+        main_toolbar_->addAction(undo_action_);
+    }
+    if (redo_action_)
+    {
+        redo_action_->setIcon(style()->standardIcon(QStyle::SP_ArrowForward));
+        main_toolbar_->addAction(redo_action_);
+    }
+
+    main_toolbar_->addSeparator();
+    if (check_action_)
+    {
+        check_action_->setIcon(style()->standardIcon(QStyle::SP_MessageBoxInformation));
+        main_toolbar_->addAction(check_action_);
+    }
+    if (export_action_)
+    {
+        export_action_->setIcon(style()->standardIcon(QStyle::SP_DialogSaveButton));
+        main_toolbar_->addAction(export_action_);
+    }
+}
+
+//------------------------------------------------------------------------------
 // Меню «Файл»
 //------------------------------------------------------------------------------
 void MainWindow::createFileMenu()
 {
     QMenu *file_menu = menuBar()->addMenu(tr("&Файл"));
 
-    QAction *open = file_menu->addAction(tr("&Открыть маршрут…"));
+    open_route_action_ = file_menu->addAction(tr("&Открыть маршрут…"));
+    QAction *open = open_route_action_;
+    open->setObjectName(QStringLiteral("openRouteAction"));
     open->setShortcut(QKeySequence::Open);
     connect(open, &QAction::triggered, this, &MainWindow::onOpenRoute);
 
@@ -337,7 +434,9 @@ void MainWindow::createFileMenu()
         }
     });
 
-    QAction *save_project = file_menu->addAction(tr("&Сохранить проект"));
+    save_project_action_ = file_menu->addAction(tr("&Сохранить проект"));
+    QAction *save_project = save_project_action_;
+    save_project->setObjectName(QStringLiteral("saveProjectAction"));
     save_project->setShortcut(QKeySequence::Save);
     connect(save_project, &QAction::triggered, this, [this] { saveProject(); });
 
@@ -345,7 +444,9 @@ void MainWindow::createFileMenu()
     save_as->setShortcut(QKeySequence::SaveAs);
     connect(save_as, &QAction::triggered, this, [this] { saveProjectAs(QString()); });
 
-    QAction *export_action = file_menu->addAction(tr("&Экспорт сценария…"));
+    export_action_ = file_menu->addAction(tr("&Экспорт сценария…"));
+    QAction *export_action = export_action_;
+    export_action->setObjectName(QStringLiteral("exportScenarioAction"));
     export_action->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_E));
     connect(export_action, &QAction::triggered, this, &MainWindow::exportScenario);
 
@@ -400,7 +501,9 @@ void MainWindow::createCheckMenu()
 {
     QMenu *check_menu = menuBar()->addMenu(tr("&Проверка"));
 
-    QAction *check = check_menu->addAction(tr("Проверить &графики сценария…"));
+    check_action_ = check_menu->addAction(tr("Проверить &графики сценария…"));
+    QAction *check = check_action_;
+    check->setObjectName(QStringLiteral("checkSchedulesAction"));
     check->setShortcut(Qt::Key_F7);
     check->setToolTip(tr("Пересечения маршрутов, встречное движение, заторы и ошибки в расписаниях"));
     connect(check, &QAction::triggered, this, &MainWindow::showScheduleCheck);

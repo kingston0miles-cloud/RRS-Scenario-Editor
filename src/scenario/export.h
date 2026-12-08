@@ -11,6 +11,13 @@
 namespace rse
 {
 
+enum class CompatibilityStatus
+{
+    Compatible = 0,
+    CompatibleWithWarnings,
+    Incompatible
+};
+
 //------------------------------------------------------------------------------
 // Параметры экспорта
 //------------------------------------------------------------------------------
@@ -24,7 +31,10 @@ struct ExportOptions
     /// Дополнительно генерировать события для поездов с автоведением и
     /// согласовывать их маршруты по категории; для поездов без автоведения
     /// события по графику создаются всегда
-    bool autoTriggers = true;
+    bool autoTriggers = false;
+
+    /// Явное подтверждение потери/изменения неизвестного Lua/XML при экспорте.
+    bool allowUnsafePreservationLoss = false;
 
     /// Каталог для «пакета-дополнения» (пусто - не собирать; этап 29)
     QString addonDir;
@@ -65,6 +75,8 @@ struct ExportPlan
     /// Хеш существующего main.lua (пусто - файла нет)
     QString existingMainSha256;
 
+    CompatibilityStatus compatibilityStatus = CompatibilityStatus::Compatible;
+
     /// Имя резервной копии существующего main.lua при перезаписи (пусто - файла нет;
     /// копия создаётся, только если новая версия отличается от старой)
     QString mainBackupName;
@@ -82,6 +94,8 @@ struct ExportPlan
 
     /// Время начала игры, с
     int startTime = 12 * 3600;
+    ScenarioTimeMode timeMode = ScenarioTimeMode::TimeOnly;
+    QDate startDate;
 
     /// Файлы, которые будут записаны (для показа пользователю)
     QStringList files;

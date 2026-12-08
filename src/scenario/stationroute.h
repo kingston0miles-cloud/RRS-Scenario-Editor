@@ -53,8 +53,16 @@ struct PathStep
 {
     QString trajectory;
     int dir = 1;
+
+    /// Фактически пройденный участок траектории. Нужен, чтобы различать
+    /// несколько точек остановки на одной траектории и повторные проходы по ней.
+    double from = 0.0;
+    double to = 0.0;
     double length = 0.0;
 };
+
+/// Попадает ли координата в фактически пройденный участок траектории.
+bool pathStepContains(const PathStep &step, double coord, double epsilon = 1e-3);
 
 QVector<PathStep> stepsOf(const Route &route, const PathResult &path);
 

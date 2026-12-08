@@ -6,6 +6,8 @@
 #include    "scenario/export.h"
 
 class QCheckBox;
+class QComboBox;
+class QDateEdit;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
@@ -61,8 +63,11 @@ private:
     const Scenario &scenario_;
 
     QLineEdit *name_edit_ = nullptr;
-    QCheckBox *auto_start_ = nullptr;
+    QComboBox *time_mode_ = nullptr;
+    QComboBox *target_version_ = nullptr;
+    QDateEdit *date_edit_ = nullptr;
     QTimeEdit *start_edit_ = nullptr;
+    QCheckBox *unsafe_export_ = nullptr;
     QPlainTextEdit *description_ = nullptr;
     QCheckBox *overwrite_ = nullptr;
     QCheckBox *triggers_ = nullptr;

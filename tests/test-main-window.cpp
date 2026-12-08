@@ -22,6 +22,7 @@
 #include    <QMessageBox>
 #include    <QPushButton>
 #include    <QTimer>
+#include    <QToolBar>
 
 using namespace rse;
 
@@ -117,6 +118,7 @@ private slots:
     void closeScenarioResetsWindow();
     void undoRedoRestoresScenario();
     void workflowHintsAndStartScan();
+    void stage40ProfessionalWorkspace();
     void mapModeHintAndKeyboard();
 };
 
@@ -694,6 +696,25 @@ void TestMainWindow::workflowHintsAndStartScan()
 
     // Разбивка замечаний загрузки
     QVERIFY(!w.warningsBreakdown().isEmpty());
+}
+
+//------------------------------------------------------------------------------
+// Stage 40: основная панель команд и настраиваемая рабочая область
+//------------------------------------------------------------------------------
+void TestMainWindow::stage40ProfessionalWorkspace()
+{
+    MainWindow w;
+    auto *toolbar = w.findChild<QToolBar *>(QStringLiteral("mainToolBar"));
+    QVERIFY(toolbar != nullptr);
+    QVERIFY(toolbar->isMovable());
+    QVERIFY(!toolbar->isFloatable());
+    QVERIFY(toolbar->actions().size() >= 6);
+
+    // Ключевые панели остаются отдельными доками и могут быть показаны из меню «Вид».
+    QVERIFY(w.findChild<QDockWidget *>(QStringLiteral("rollingStockDock")) != nullptr);
+    QVERIFY(w.findChild<QDockWidget *>(QStringLiteral("trainsDock")) != nullptr);
+    QVERIFY(w.findChild<QDockWidget *>(QStringLiteral("eventsDock")) != nullptr);
+    QVERIFY(w.findChild<QDockWidget *>(QStringLiteral("autoEventsDock")) != nullptr);
 }
 
 //------------------------------------------------------------------------------

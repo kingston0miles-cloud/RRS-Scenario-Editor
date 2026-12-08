@@ -412,8 +412,12 @@ AutoTriggerPlan planAutoTriggers(const Route &route, const Scenario &scenario,
 
                 ++gated;
             }
-            else if (t.autoMode && !options.includeAutoModeTrains)
+            else if (t.autoMode && !options.includeAutoModeTrains
+                     && (w.arrival || !st.stops()))
             {
+                // Для поездов с автоведением приём остаётся на ApproachTraj,
+                // а отправление со стоянки всегда получает один timed-trigger:
+                // RemovalTraj для остановок намеренно не записывается в XML.
                 continue;
             }
             else if (w.arrival)

@@ -136,8 +136,21 @@ private slots:
         opt.info.scenarioName = "rt";
         const ExportPlan plan = planExport(route_, catalog_, r.scenario, opt);
         QVERIFY2(plan.ok(), qPrintable(plan.errors.join("; ")));
-
+        QVERIFY(r.info.sourceDocument.hasOpaqueLua);
+        QVERIFY(!r.info.sourceDocument.originalLua.isEmpty());
+        QVERIFY(!r.info.sourceDocument.nodes.isEmpty());
+        QVERIFY(r.info.sourceDocument.nodes.first().startOffset >= 0);
+        QVERIFY(r.info.sourceDocument.nodes.first().line > 0);
         const QString out = luaMain(r.scenario, plan, opt.info);
+        QCOMPARE(out, lua); // неизменённый исходник сохраняется побайтно в UTF-8
+
+        Scenario edited = r.scenario;
+        PlacedTrain editedTrain = edited.trains().first();
+        editedTrain.coord += 1.0;
+        edited.replace(0, editedTrain);
+        QVERIFY(!planExport(route_, catalog_, edited, opt).ok());
+        opt.allowUnsafePreservationLoss = true;
+        QVERIFY(planExport(route_, catalog_, edited, opt).ok());
         QVERIFY(out.contains("t1.name = \"34 \\\"быстрый\\\"\""));
         QVERIFY(out.contains("setTrain(t1)"));
         QVERIFY(out.contains("function custom()"));
@@ -151,6 +164,28 @@ private slots:
         QCOMPARE(r2.info.events[2].delaySec, 80);
         QCOMPARE(r2.info.startTime, r.info.startTime);
         QCOMPARE(r2.info.opaquePost.size(), r.info.opaquePost.size());
+    }
+
+    void importsCalendarDateAndTime()
+    {
+        const ImportResult dateOnly = importLua(route_, catalog_,
+            QStringLiteral("setDate(\"15.03.2026\")\n"));
+        QVERIFY2(dateOnly.ok, qPrintable(dateOnly.error));
+        QCOMPARE(dateOnly.info.timeMode, ScenarioTimeMode::DateOnly);
+        QCOMPARE(dateOnly.info.startDate, QDate(2026, 3, 15));
+
+        const ImportResult dateTime = importLua(route_, catalog_,
+            QStringLiteral("setDateTime(\"15.03.2026 06:07:08\")\n"));
+        QVERIFY2(dateTime.ok, qPrintable(dateTime.error));
+        QCOMPARE(dateTime.info.timeMode, ScenarioTimeMode::DateTime);
+        QCOMPARE(dateTime.info.startDate, QDate(2026, 3, 15));
+        QCOMPARE(dateTime.info.startTime, 6 * 3600 + 7 * 60 + 8);
+
+        const ImportResult split = importLua(route_, catalog_,
+            QStringLiteral("setTime(\"06:07:08\")\nsetDate(\"15.03.2026\")\n"));
+        QVERIFY2(split.ok, qPrintable(split.error));
+        QCOMPARE(split.info.timeMode, ScenarioTimeMode::DateTime);
+        QCOMPARE(split.info.startTime, 6 * 3600 + 7 * 60 + 8);
     }
 
     void badSourceIsRejected()
@@ -221,6 +256,11 @@ private slots:
         ProjectInfo info = r.info;
         info.opaquePre = { "function f() end" };
         info.opaquePost = { "f()" };
+        info.sourceDocument.originalLua = QStringLiteral("-- retained source\nf()\n");
+        info.sourceDocument.originalLuaBytes = info.sourceDocument.originalLua.toUtf8();
+        info.sourceDocument.originalLuaSha256 = QStringLiteral("abc123");
+        info.sourceDocument.hasOpaqueLua = true;
+        info.extraProjectFields.insert(QStringLiteral("future_project_option"), QStringLiteral("keep-me"));
         const QString proj = dir_.path() + "/i.rrsproj";
         QVERIFY(saveProject(proj, info, r.scenario, &err));
         ProjectInfo got;
@@ -228,8 +268,64 @@ private slots:
         QVERIFY(loadProject(proj, &got, &s2, &err));
         QCOMPARE(got.opaquePre, info.opaquePre);
         QCOMPARE(got.opaquePost, info.opaquePost);
+        QCOMPARE(got.sourceDocument.originalLua, info.sourceDocument.originalLua);
+        QCOMPARE(got.sourceDocument.originalLuaBytes, info.sourceDocument.originalLuaBytes);
+        QCOMPARE(got.sourceDocument.originalLuaSha256, QString("abc123"));
+        QCOMPARE(got.sourceDocument.baselineModelSha256, info.sourceDocument.baselineModelSha256);
+        QCOMPARE(got.extraProjectFields.value(QStringLiteral("future_project_option")).toString(), QString("keep-me"));
+        QVERIFY(!s2.trains()[0].timetable.sourceXml.isEmpty());
         QCOMPARE(s2.trains()[0].luaVar, QString("train1"));
         QCOMPARE(s2.trains()[0].timetable.stations[1].rightPlatform, 1);
+        const QString proj2 = dir_.path() + "/i-roundtrip.rrsproj";
+        QVERIFY(saveProject(proj2, got, s2, &err));
+        ProjectInfo gotAgain;
+        Scenario s3;
+        QVERIFY(loadProject(proj2, &gotAgain, &s3, &err));
+        QCOMPARE(gotAgain.extraProjectFields.value(QStringLiteral("future_project_option")).toString(), QString("keep-me"));
+    }
+
+    void unknownTimetableXmlIsPreservedAndBlocksExport()
+    {
+        const QString sc = routeDir() + "/scenarios/xml_extension";
+        writeFile(sc + "/main.lua",
+                  "setTime(\"11:59\")\n"
+                  "train1 = TrainData.new()\ntrain1.name = \"134\"\ntrain1.config = \"poezd\"\n"
+                  "train1.traj = \"T\"\ntrain1.coord = 100.0\ntrain1.dir = 1\nsetTrain(train1)\n");
+        const QString xml = QStringLiteral(
+            "<Config><Station><Name>A</Name><DepartureTime>12:00</DepartureTime><TargetTraj>T</TargetTraj>"
+            "<TargetCoord>100</TargetCoord><CustomExtension mode=\"keep\"><Nested>payload</Nested></CustomExtension></Station>"
+            "<Station><Name>B</Name><ArrivalTime>12:20</ArrivalTime><TargetTraj>U</TargetTraj>"
+            "<TargetCoord>300</TargetCoord></Station></Config>");
+        writeFile(sc + "/timetable/134.xml", xml);
+
+        const ImportResult imported = importScenario(route_, catalog_, sc);
+        QVERIFY2(imported.ok, qPrintable(imported.error));
+        QVERIFY(imported.info.sourceDocument.hasOpaqueXml);
+        const Timetable &tt = imported.scenario.trains()[0].timetable;
+        QVERIFY(tt.hasUnknownXml);
+        QCOMPARE(QString::fromUtf8(tt.sourceXml), xml);
+
+        ExportOptions opt;
+        opt.info = imported.info;
+        opt.overwrite = true;
+        const ExportPlan safe = planExport(route_, catalog_, imported.scenario, opt);
+        QVERIFY2(safe.ok(), qPrintable(safe.errors.join("; ")));
+        QCOMPARE(timetableXml(imported.scenario.trains().first(), QStringList{}, QStringList{}), xml.toUtf8());
+
+        Scenario edited = imported.scenario;
+        PlacedTrain changed = edited.trains().first();
+        changed.timetable.stations[0].departure += 60;
+        edited.replace(0, changed);
+        const ExportPlan blocked = planExport(route_, catalog_, edited, opt);
+        QVERIFY(!blocked.ok());
+        opt.allowUnsafePreservationLoss = true;
+        const ExportPlan forced = planExport(route_, catalog_, edited, opt);
+        QVERIFY2(forced.ok(), qPrintable(forced.errors.join("; ")));
+        QString error;
+        QVERIFY2(writeExport(route_, catalog_, edited, forced, opt, &error), qPrintable(error));
+        QVERIFY(QFile::exists(sc + "/main.lua.rse-original"));
+        QVERIFY(QFile::exists(sc + "/timetable/134.xml.rse-original"));
+        QCOMPARE(readFile(sc + "/timetable/134.xml.rse-original"), xml);
     }
 
     void realScenarios()

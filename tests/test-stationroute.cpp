@@ -30,6 +30,55 @@ private slots:
         QCOMPARE(trajectoryKind("route1_0012_0013"), TrajKind::Haul);
     }
 
+    // Координаты целей важны: две станции могут располагаться на одной
+    // траектории, а маршрут может повторно проходить по той же траектории.
+    void pathStepCoordinates()
+    {
+        PathStep forward;
+        forward.trajectory = QStringLiteral("track_A");
+        forward.dir = 1;
+        forward.from = 100.0;
+        forward.to = 500.0;
+
+        QVERIFY(pathStepContains(forward, 100.0));
+        QVERIFY(pathStepContains(forward, 250.0));
+        QVERIFY(pathStepContains(forward, 500.0));
+        QVERIFY(!pathStepContains(forward, 99.0));
+        QVERIFY(!pathStepContains(forward, 501.0));
+
+        PathStep backward;
+        backward.trajectory = QStringLiteral("track_B");
+        backward.dir = -1;
+        backward.from = 800.0;
+        backward.to = 200.0;
+
+        QVERIFY(pathStepContains(backward, 800.0));
+        QVERIFY(pathStepContains(backward, 400.0));
+        QVERIFY(pathStepContains(backward, 200.0));
+        QVERIFY(!pathStepContains(backward, 900.0));
+    }
+
+    void stepsPreserveCoordinatesAndRepeatedVisits()
+    {
+        PathResult path;
+        path.found = true;
+        path.segments << PathSegment{QStringLiteral("A"), 0.0, 100.0, 1}
+                      << PathSegment{QStringLiteral("A"), 100.0, 250.0, 1}
+                      << PathSegment{QStringLiteral("B"), 0.0, 50.0, 1}
+                      << PathSegment{QStringLiteral("A"), 250.0, 400.0, 1};
+
+        const QVector<PathStep> steps = stepsOf(Route{}, path);
+        QCOMPARE(steps.size(), 3);
+        QCOMPARE(steps[0].trajectory, QStringLiteral("A"));
+        QCOMPARE(steps[0].from, 0.0);
+        QCOMPARE(steps[0].to, 250.0);
+        QCOMPARE(steps[0].length, 250.0);
+        QCOMPARE(steps[1].trajectory, QStringLiteral("B"));
+        QCOMPARE(steps[2].trajectory, QStringLiteral("A"));
+        QCOMPARE(steps[2].from, 250.0);
+        QCOMPARE(steps[2].to, 400.0);
+    }
+
     void classes()
     {
         QCOMPARE(guessTrainClass("073"), TrainClass::Express);

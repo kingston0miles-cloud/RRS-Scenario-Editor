@@ -853,7 +853,67 @@
             <source>%1 мин %2 с</source>
             <translation>%1 min %2 s</translation>
         </message>
-    </context>
+            <message>
+            <source>Для режима с календарной датой укажите корректную дату.</source>
+            <translation>Enter a valid calendar date for this time mode.</translation>
+        </message>
+        <message>
+            <source>Для режима «Дата и время» укажите время начала игры.</source>
+            <translation>Enter a game start time for the Date and time mode.</translation>
+        </message>
+        <message>
+            <source>Профиль RRS 1.9.4: наличие setDate/setDateTime в этой версии не подтверждено отдельной проверкой исходников. Проверьте запуск сценария в игре.</source>
+            <translation>RRS 1.9.4 profile: setDate/setDateTime have not been independently verified in this version. Test the scenario in the game.</translation>
+        </message>
+        <message>
+            <source>Профиль RRS 1.9.4: формат составов и общий Lua API совместимы по проверке Stage 33; календарные функции отдельно не проверены.</source>
+            <translation>RRS 1.9.4 profile: train configuration format and the common Lua API were checked in Stage 33; calendar functions were not checked separately.</translation>
+        </message>
+        <message>
+            <source>Для целевой версии RRS «%1» нет проверенного профиля совместимости. Экспорт не гарантирует работу сценария.</source>
+            <translation>No verified compatibility profile exists for target RRS version “%1”. Scenario operation is not guaranteed.</translation>
+        </message>
+        <message>
+            <source>После импорта обнаружен пользовательский Lua/XML, который нельзя безопасно согласовать с изменённой моделью. Экспорт заблокирован. Отметьте явное подтверждение только если готовы принять риск; исходные файлы будут сохранены отдельно.</source>
+            <translation>Imported user Lua/XML cannot be safely reconciled with the modified model. Export is blocked. Confirm the risk explicitly only if you accept it; original files will be saved separately.</translation>
+        </message>
+        <message>
+            <source>Принудительный экспорт: изменённый пользовательский Lua/XML может потерять зависимости или семантику. Исходные файлы будут сохранены отдельно.</source>
+            <translation>Forced export: modified user Lua/XML may lose dependencies or semantics. Original files will be saved separately.</translation>
+        </message>
+        <message>
+            <source>Нераспознанные конструкции не изменены: исходный main.lua и/или XML расписаний будут сохранены побайтно.</source>
+            <translation>Unrecognized constructs are unchanged: the original main.lua and/or timetable XML files will be preserved byte-for-byte.</translation>
+        </message>
+        <message>
+            <source>В исходном Lua нет безопасного якоря для вставки новых авто-событий. Экспорт заблокирован; включите принудительный режим, чтобы разрешить перестройку файла.</source>
+            <translation>The original Lua has no safe anchor for inserting new automatic events. Export is blocked; enable forced mode to allow rebuilding the file.</translation>
+        </message>
+        <message>
+            <source>В исходном Lua нет якоря авто-событий: принудительный экспорт может изменить порядок пользовательских конструкций.</source>
+            <translation>The original Lua has no automatic-event anchor: forced export may change the order of user-defined constructs.</translation>
+        </message>
+        <message>
+            <source>Режим «Только дата» не меняет часы симулятора. Для расчёта проверок редактор условно использует 12:00.</source>
+            <translation>Date only does not change the simulator clock. The editor assumes 12:00 when calculating checks.</translation>
+        </message>
+        <message>
+            <source>RRS 1.9.3 несовместима с этим сценарием: reverseTrain появился в RRS 1.9.4.</source>
+            <translation>RRS 1.9.3 is incompatible with this scenario: reverseTrain was introduced in RRS 1.9.4.</translation>
+        </message>
+        <message>
+            <source>Профиль RRS 1.9.3 не проходил полный E2E-аудит; проверьте сценарий в игре.</source>
+            <translation>The RRS 1.9.3 profile has not passed a full end-to-end audit; test the scenario in the game.</translation>
+        </message>
+        <message>
+            <source>В main.lua есть конструкции Lua, которые редактор не интерпретирует; зависимости определяются только эвристически.</source>
+            <translation>main.lua contains Lua constructs the editor cannot interpret; dependencies are identified heuristically only.</translation>
+        </message>
+        <message>
+            <source>Расписание «%1» содержит неизвестные XML-элементы или атрибуты; они будут сохранены без изменений, пока распознанные поля не редактируются.</source>
+            <translation>Timetable “%1” contains unknown XML elements or attributes; they will be preserved unchanged unless recognized fields are edited.</translation>
+        </message>
+</context>
     <context>
         <name>rse::AutoEventsPanel</name>
         <message>
@@ -1726,7 +1786,51 @@ Files:</translation>
             <source>Поезд «%1»</source>
             <translation>Train "%1"</translation>
         </message>
-    </context>
+            <message>
+            <source>Автоматически по графикам</source>
+            <translation>Automatically from schedules</translation>
+        </message>
+        <message>
+            <source>Только время (setTime)</source>
+            <translation>Time only (setTime)</translation>
+        </message>
+        <message>
+            <source>Только дата (setDate)</source>
+            <translation>Date only (setDate)</translation>
+        </message>
+        <message>
+            <source>Дата и время (setDateTime)</source>
+            <translation>Date and time (setDateTime)</translation>
+        </message>
+        <message>
+            <source>Целевая версия RRS:</source>
+            <translation>Target RRS version:</translation>
+        </message>
+        <message>
+            <source>RRS 1.10.0-devel (проверено)</source>
+            <translation>RRS 1.10.0-devel (verified)</translation>
+        </message>
+        <message>
+            <source>RRS 1.9.4 (частичная проверка)</source>
+            <translation>RRS 1.9.4 (partially verified)</translation>
+        </message>
+        <message>
+            <source>Неизвестная версия: %1</source>
+            <translation>Unknown version: %1</translation>
+        </message>
+        <message>
+            <source>Разрешить принудительный экспорт с риском потери неизвестного Lua/XML</source>
+            <translation>Allow forced export with risk of losing unknown Lua/XML</translation>
+        </message>
+        <message>
+            <source>Используйте только после проверки предупреждений. Исходный main.lua и неизвестные XML будут сохранены рядом как .rse-original.</source>
+            <translation>Use only after reviewing the warnings. The original main.lua and unknown XML files will be saved alongside with the .rse-original suffix.</translation>
+        </message>
+        <message>
+            <source>RRS 1.9.3 (ограниченная совместимость)</source>
+            <translation>RRS 1.9.3 (limited compatibility)</translation>
+        </message>
+</context>
     <context>
         <name>rse::MainWindow</name>
         <message>

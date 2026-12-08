@@ -64,7 +64,8 @@ RollingStockPanel::RollingStockPanel(QWidget *parent)
     : QWidget(parent)
 {
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(4, 4, 4, 4);
+    layout->setContentsMargins(8, 8, 8, 8);
+    layout->setSpacing(8);
 
     filter_edit_ = new QLineEdit(this);
     filter_edit_->setPlaceholderText(tr("Поиск по названию…"));

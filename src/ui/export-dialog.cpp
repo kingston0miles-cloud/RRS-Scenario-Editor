@@ -3,6 +3,8 @@
 #include    "scenario/trip.h"
 
 #include    <QCheckBox>
+#include    <QComboBox>
+#include    <QDateEdit>
 #include    <QFileDialog>
 #include    <QFileInfo>
 #include    <QFormLayout>
@@ -43,19 +45,40 @@ ExportDialog::ExportDialog(const Route &route, const VehicleCatalog &catalog,
     form->addRow(tr("Имя сценария (каталог):"), name_edit_);
 
     auto *start_row = new QHBoxLayout;
-    const bool is_auto = info.startTime < 0;
-    const int start = is_auto ? suggestStartTime(scenario) : info.startTime;
+    const bool legacyTimeOnly = info.timeMode == ScenarioTimeMode::Automatic && info.startTime >= 0;
+    const ScenarioTimeMode initialMode = legacyTimeOnly ? ScenarioTimeMode::TimeOnly : info.timeMode;
+    const int start = info.startTime >= 0 ? info.startTime : suggestStartTime(scenario);
 
-    auto_start_ = new QCheckBox(tr("по графикам"), this);
-    auto_start_->setChecked(is_auto);
-    auto_start_->setToolTip(tr("За 3 минуты до первого отправления по графику; без графиков 12:00"));
+    time_mode_ = new QComboBox(this);
+    time_mode_->addItem(tr("Автоматически по графикам"), static_cast<int>(ScenarioTimeMode::Automatic));
+    time_mode_->addItem(tr("Только время (setTime)"), static_cast<int>(ScenarioTimeMode::TimeOnly));
+    time_mode_->addItem(tr("Только дата (setDate)"), static_cast<int>(ScenarioTimeMode::DateOnly));
+    time_mode_->addItem(tr("Дата и время (setDateTime)"), static_cast<int>(ScenarioTimeMode::DateTime));
+    time_mode_->setCurrentIndex(time_mode_->findData(static_cast<int>(initialMode)));
+
+    date_edit_ = new QDateEdit(info.startDate.isValid() ? info.startDate : QDate::currentDate(), this);
+    date_edit_->setCalendarPopup(true);
+    date_edit_->setDisplayFormat(QStringLiteral("dd.MM.yyyy"));
     start_edit_ = new QTimeEdit(QTime(0, 0).addSecs(start), this);
-    start_edit_->setDisplayFormat(QStringLiteral("HH:mm"));
-    start_edit_->setEnabled(!is_auto);
+    start_edit_->setDisplayFormat(QStringLiteral("HH:mm:ss"));
+    start_row->addWidget(time_mode_);
+    start_row->addWidget(date_edit_);
     start_row->addWidget(start_edit_);
-    start_row->addWidget(auto_start_);
     start_row->addStretch(1);
     form->addRow(tr("Начало игры:"), start_row);
+
+    target_version_ = new QComboBox(this);
+    target_version_->addItem(tr("RRS 1.10.0-devel (проверено)"), QStringLiteral("v1.10.0-devel"));
+    target_version_->addItem(tr("RRS 1.9.4 (частичная проверка)"), QStringLiteral("1.9.4"));
+    target_version_->addItem(tr("RRS 1.9.3 (ограниченная совместимость)"), QStringLiteral("1.9.3"));
+    int versionIndex = target_version_->findData(info.targetRrsVersion);
+    if (versionIndex < 0 && !info.targetRrsVersion.isEmpty())
+    {
+        target_version_->addItem(tr("Неизвестная версия: %1").arg(info.targetRrsVersion), info.targetRrsVersion);
+        versionIndex = target_version_->count() - 1;
+    }
+    target_version_->setCurrentIndex(versionIndex < 0 ? 0 : versionIndex);
+    form->addRow(tr("Целевая версия RRS:"), target_version_);
 
     description_ = new QPlainTextEdit(info.description, this);
     description_->setMaximumHeight(110);
@@ -65,11 +88,21 @@ ExportDialog::ExportDialog(const Route &route, const VehicleCatalog &catalog,
     overwrite_ = new QCheckBox(tr("Заменить существующий сценарий с таким именем"), this);
     form->addRow(QString(), overwrite_);
 
+    unsafe_export_ = new QCheckBox(tr("Разрешить принудительный экспорт с риском потери неизвестного Lua/XML"), this);
+    unsafe_export_->setToolTip(tr("Используйте только после проверки предупреждений. Исходный main.lua и неизвестные XML будут сохранены рядом как .rse-original."));
+    bool hasOpaqueTimetable = false;
+    for (const PlacedTrain &t : scenario.trains())
+        hasOpaqueTimetable = hasOpaqueTimetable || (t.timetable.valid && t.timetable.hasUnknownXml);
+    const bool hasOpaque = info.sourceDocument.hasOpaqueLua || info.sourceDocument.hasOpaqueXml
+        || !info.opaquePre.isEmpty() || !info.opaquePost.isEmpty() || hasOpaqueTimetable;
+    unsafe_export_->setVisible(hasOpaque);
+    form->addRow(QString(), unsafe_export_);
+
     triggers_ = new QCheckBox(tr("Дополнительные события маршрутов для поездов с автоведением"), this);
-    triggers_->setChecked(true);
-    triggers_->setToolTip(tr("Обязательные события для поездов без автоведения создаются всегда. "
-                             "Этот флажок дополнительно включает события и очерёдность "
-                             "маршрутов для поездов с автоведением."));
+    triggers_->setChecked(false);
+    triggers_->setToolTip(tr("Отправление со стоянки всегда запускается отдельным событием по времени. "
+                             "Этот флажок дополнительно включает события приёма и прохода без остановки "
+                             "для поездов с автоведением; маршруты с конфликтами координируются отдельно."));
     form->addRow(QString(), triggers_);
 
     // Пакет-дополнение (этап 29): копия сценария отдельным деревом для передачи
@@ -143,13 +176,25 @@ ExportDialog::ExportDialog(const Route &route, const VehicleCatalog &catalog,
     connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
     connect(name_edit_, &QLineEdit::textChanged, this, &ExportDialog::update);
     connect(start_edit_, &QTimeEdit::timeChanged, this, &ExportDialog::update);
-    connect(auto_start_, &QCheckBox::toggled, this, [this](bool on)
+    connect(date_edit_, &QDateEdit::dateChanged, this, &ExportDialog::update);
+    connect(target_version_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            &ExportDialog::update);
+    connect(time_mode_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int)
     {
-        start_edit_->setEnabled(!on);
+        const ScenarioTimeMode mode = static_cast<ScenarioTimeMode>(time_mode_->currentData().toInt());
+        date_edit_->setEnabled(mode == ScenarioTimeMode::DateOnly || mode == ScenarioTimeMode::DateTime);
+        start_edit_->setEnabled(mode == ScenarioTimeMode::TimeOnly || mode == ScenarioTimeMode::DateTime);
         update();
     });
+    connect(unsafe_export_, &QCheckBox::toggled, this, &ExportDialog::update);
     connect(overwrite_, &QCheckBox::toggled, this, &ExportDialog::update);
     connect(triggers_, &QCheckBox::toggled, this, &ExportDialog::update);
+    {
+        const ScenarioTimeMode mode = static_cast<ScenarioTimeMode>(time_mode_->currentData().toInt());
+        date_edit_->setEnabled(mode == ScenarioTimeMode::DateOnly || mode == ScenarioTimeMode::DateTime);
+        start_edit_->setEnabled(mode == ScenarioTimeMode::TimeOnly || mode == ScenarioTimeMode::DateTime);
+    }
+
     connect(auto_link_, &QLabel::linkActivated, this, [this]
     {
         auto_details_ = !auto_details_;
@@ -169,8 +214,18 @@ ExportOptions ExportDialog::options() const
     o.info = info_;
     o.info.scenarioName = name_edit_->text().trimmed();
     o.info.description = description_->toPlainText();
-    o.info.startTime = auto_start_->isChecked() ? -1 : QTime(0, 0).secsTo(start_edit_->time());
+    o.info.targetRrsVersion = target_version_->currentData().toString();
+    o.info.timeMode = static_cast<ScenarioTimeMode>(time_mode_->currentData().toInt());
+    o.info.startDate = (o.info.timeMode == ScenarioTimeMode::DateOnly || o.info.timeMode == ScenarioTimeMode::DateTime)
+        ? date_edit_->date() : info_.startDate;
+    if (o.info.timeMode == ScenarioTimeMode::Automatic)
+        o.info.startTime = -1;
+    else if (o.info.timeMode == ScenarioTimeMode::DateOnly)
+        o.info.startTime = info_.startTime;
+    else
+        o.info.startTime = QTime(0, 0).secsTo(start_edit_->time());
     o.overwrite = overwrite_->isChecked();
+    o.allowUnsafePreservationLoss = unsafe_export_->isChecked();
     o.autoTriggers = triggers_->isChecked();
     o.addonDir = addon_check_->isChecked() ? addon_dir_->text().trimmed() : QString();
 
@@ -239,9 +294,13 @@ void ExportDialog::update()
             timetables += f.startsWith(QLatin1String("timetable/")) ? 1 : 0;
         }
 
+        QString startLabel = formatClock(plan.startTime).left(8);
+        if (plan.timeMode == ScenarioTimeMode::DateOnly || plan.timeMode == ScenarioTimeMode::DateTime)
+            startLabel = plan.startDate.toString(QStringLiteral("dd.MM.yyyy"))
+                + (plan.timeMode == ScenarioTimeMode::DateTime ? QStringLiteral(" ") + startLabel : QString());
         text += tr("Каталог: %1\nНачало игры: %2\n\nБудет записано: поездов %3, графиков %4, "
                    "событий по графикам %5, событий пользователя %6.\n\nФайлы:\n")
-                .arg(plan.scenarioDir, formatClock(plan.startTime).left(5))
+                .arg(plan.scenarioDir, startLabel)
                 .arg(plan.trains.size()).arg(timetables).arg(plan.autoEvents.size())
                 .arg(info_.events.size());
 

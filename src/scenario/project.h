@@ -4,10 +4,44 @@
 #include    "scenario/events.h"
 #include    "scenario/scenario.h"
 
+#include    <QDate>
+#include    <QJsonObject>
 #include    <QString>
 
 namespace rse
 {
+
+enum class ScenarioTimeMode
+{
+    Automatic = 0,
+    TimeOnly,
+    DateOnly,
+    DateTime
+};
+
+struct SourceNode
+{
+    QString id;
+    QString sourcePath;
+    int order = -1;
+    int startOffset = -1;
+    int endOffset = -1;
+    int line = -1;
+    QString rawText;
+    QStringList dependencies;
+};
+
+struct SourceDocument
+{
+    QString originalLua;
+    QByteArray originalLuaBytes;
+    QString originalLuaSha256;
+    QString baselineModelSha256;
+    QVector<SourceNode> nodes;
+    bool hasOpaqueLua = false;
+    bool hasOpaqueXml = false;
+    QStringList warnings;
+};
 
 //------------------------------------------------------------------------------
 // Сведения о сценарии, не относящиеся к расстановке поездов
@@ -23,6 +57,13 @@ struct ProjectInfo
     /// Время начала игры, с от начала суток; отрицательное - выбрать автоматически
     int startTime = -1;
 
+    /// Режим задания календарного времени в RRS. Automatic сохраняет прежнее поведение.
+    ScenarioTimeMode timeMode = ScenarioTimeMode::Automatic;
+    QDate startDate;
+
+    /// Целевая версия API RRS, относительно которой проверяется совместимость.
+    QString targetRrsVersion = QStringLiteral("v1.10.0-devel");
+
     /// События (триггеры и действия)
     QVector<ScenarioEvent> events;
 
@@ -30,6 +71,12 @@ struct ProjectInfo
     /// (функции, константы), пишутся до поездов; post - остальное, после событий
     QStringList opaquePre;
     QStringList opaquePost;
+
+    /// Исходный Lua/XML-контекст и узлы сохранения, полученные при импорте.
+    SourceDocument sourceDocument;
+
+    /// Неизвестные поля корневого JSON проекта (сохраняются при следующем сохранении).
+    QJsonObject extraProjectFields;
 
     /// Каталог маршрута и корень игры (для повторного открытия)
     QString routeDir;
@@ -55,6 +102,8 @@ bool saveProject(const QString &path, const ProjectInfo &info, const Scenario &s
 
 /// Содержимое проекта в виде байтов (для сравнения «изменён ли проект»)
 QByteArray projectSnapshot(const ProjectInfo &info, const Scenario &scenario);
+/// Отпечаток семантической модели для проверки, не изменились ли импортированные исходники.
+QString sourceModelFingerprint(const ProjectInfo &info, const Scenario &scenario);
 
 /// Прочитать проект. Длина, масса и признак автопилота поездов берутся из файла
 /// (при необходимости их пересчитывают по каталогу)

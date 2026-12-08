@@ -3,6 +3,8 @@
 #include    <QHBoxLayout>
 #include    <QPushButton>
 #include    <QFont>
+#include    <QSizePolicy>
+#include    <QStyle>
 
 namespace rse
 {
@@ -38,13 +40,23 @@ WorkflowBar::WorkflowBar(QWidget *parent)
     };
 
     auto *layout = new QHBoxLayout(this);
-    layout->setContentsMargins(6, 2, 6, 2);
-    layout->setSpacing(4);
+    layout->setContentsMargins(12, 8, 12, 8);
+    layout->setSpacing(8);
+    setStyleSheet(QStringLiteral(R"(
+        QWidget#workflowBar { background: #ffffff; border-bottom: 1px solid #dce2e9; }
+        QWidget#workflowBar QPushButton { background: #f7f9fc; border: 1px solid #e0e6ee; border-radius: 6px; color: #536276; padding: 8px 14px; min-height: 24px; }
+        QWidget#workflowBar QPushButton:hover { background: #edf3fa; border-color: #b8c9dc; }
+        QWidget#workflowBar QPushButton[state="current"] { background: #e8f1fb; border: 1px solid #8eafd2; color: #174b7b; font-weight: 700; }
+        QWidget#workflowBar QPushButton[state="done"] { background: #edf5ef; border: 1px solid #d5e6d9; color: #426c4d; }
+        QWidget#workflowBar QPushButton[state="pending"] { background: #f7f9fc; color: #647286; }
+    )"));
 
     for (int i = 0; i < 6; ++i)
     {
         buttons_[i] = new QPushButton(titles[i], this);
-        buttons_[i]->setFlat(true);
+        buttons_[i]->setFlat(false);
+        buttons_[i]->setMinimumWidth(132);
+        buttons_[i]->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
         buttons_[i]->setCursor(Qt::PointingHandCursor);
         buttons_[i]->setToolTip(tr("Шаг %1 из 6").arg(i + 1));
         connect(buttons_[i], &QPushButton::clicked, this, [this, i] { emit stepActivated(i + 1); });
@@ -144,10 +156,11 @@ void WorkflowBar::restyle(int index)
     }
 
     b->setText(text);
-    b->setStyleSheet(done && !current
-                     ? QStringLiteral("QPushButton { color: #6f8f6f; }")
-                     : (current ? QStringLiteral("QPushButton { color: #1b5eab; }")
-                                : QString()));
+    b->setProperty("state", current ? QStringLiteral("current")
+                                      : (done ? QStringLiteral("done") : QStringLiteral("pending")));
+    b->style()->unpolish(b);
+    b->style()->polish(b);
+    b->update();
 }
 
 } // namespace rse

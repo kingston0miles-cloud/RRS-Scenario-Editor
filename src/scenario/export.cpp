@@ -8,9 +8,9 @@
 #include    "scenario/pathfinder.h"
 #include    "scenario/trip.h"
 
-#include    <QCryptographicHash>
 #include    <cerrno>
 #include    <QDateTime>
+#include    <QCryptographicHash>
 #include    <QDir>
 #include    <QFile>
 #include    <QFileInfo>
@@ -19,6 +19,7 @@
 #include    <QXmlStreamWriter>
 
 #include    <algorithm>
+#include    <cmath>
 
 namespace rse
 {
@@ -34,6 +35,17 @@ QString luaString(const QString &s)
     r.replace(QLatin1Char('"'), QStringLiteral("\\\""));
 
     return QStringLiteral("\"") + r + QStringLiteral("\"");
+}
+
+bool sourceLuaIntact(const SourceDocument &source)
+{
+    const QByteArray bytes = source.originalLuaBytes.isEmpty()
+        ? source.originalLua.toUtf8() : source.originalLuaBytes;
+    if (source.originalLuaBytes.isEmpty() && source.originalLua.isEmpty()) return false;
+    if (!source.originalLuaBytes.isEmpty() && source.originalLua.toUtf8() != source.originalLuaBytes) return false;
+    if (source.originalLuaSha256.isEmpty()) return false;
+    const QString hash = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+    return hash == source.originalLuaSha256;
 }
 
 QString clockText(int sec, bool with_seconds)
@@ -160,7 +172,17 @@ void timetableApproachRemoval(const Route &route, const PlacedTrain &train,
 
         for (const PathStep &p : stepsOf(route, leg))
         {
-            if (steps.isEmpty() || steps.last().trajectory != p.trajectory)
+            // Стык двух отрезков графика часто приходится на одну и ту же
+            // траекторию (например, «Отправление» и первая станция). Сохраняем
+            // диапазон координат, а не выбрасываем второй отрезок по имени.
+            if (!steps.isEmpty() && steps.last().trajectory == p.trajectory
+                && steps.last().dir == p.dir
+                && std::abs(steps.last().to - p.from) <= 1e-3)
+            {
+                steps.last().to = p.to;
+                steps.last().length += p.length;
+            }
+            else
             {
                 steps.push_back(p);
             }
@@ -181,17 +203,43 @@ void timetableApproachRemoval(const Route &route, const PlacedTrain &train,
 
     {
         int from = 0;
+        int previousStep = -1;
+        double previousCoord = 0.0;
 
         for (int k = 0; k < tt.stations.size(); ++k)
         {
+            const TimetableStation &target = tt.stations[k];
+
             for (int j = from; j < steps.size(); ++j)
             {
-                if (steps[j].trajectory == tt.stations[k].targetTrajectory)
+                const PathStep &step = steps[j];
+
+                if (step.trajectory != target.targetTrajectory
+                    || !pathStepContains(step, target.targetCoord))
                 {
-                    target_at[k] = j;
-                    from = j;
-                    break;
+                    continue;
                 }
+
+                // Несколько станций могут лежать на одном шаге. Проверяем, что
+                // координаты следуют по ходу движения, а не просто совпадают
+                // с названием траектории. Это также исключает выбор более
+                // раннего повторного прохода по той же траектории.
+                if (j == previousStep)
+                {
+                    const bool ordered = (step.dir > 0)
+                        ? target.targetCoord >= previousCoord - 1e-3
+                        : target.targetCoord <= previousCoord + 1e-3;
+                    if (!ordered)
+                    {
+                        continue;
+                    }
+                }
+
+                target_at[k] = j;
+                from = j;
+                previousStep = j;
+                previousCoord = target.targetCoord;
+                break;
             }
 
             // станция - последняя зона, чей входной светофор остался позади пути станции
@@ -253,8 +301,8 @@ void timetableApproachRemoval(const Route &route, const PlacedTrain &train,
             }
         }
 
-        // Между уходом и подходом следующей станции на перегоне стрелки: их переводит только
-        // маршрут, поэтому уход продлевается до подхода следующей станции
+        // Между уходом и подходом следующей станции на перегоне могут быть стрелки
+        // или поездные сигналы: маршрут должен охватить их до подхода следующей станции.
         if (k + 1 < tt.stations.size() && !rem.isEmpty() && zone_of[k + 1] >= 0
             && zones[zone_of[k + 1]].approachStep >= 0)
         {
@@ -270,7 +318,26 @@ void timetableApproachRemoval(const Route &route, const PlacedTrain &train,
                 }
             }
 
-            if (r_idx >= 0 && r_idx < next_app && haulHasSwitches(route, steps, r_idx, next_app))
+            bool has_train_signal = false;
+
+            // На перегоне могут быть поездные сигналы без стрелок с ответвлением.
+            // Такой сигнал тоже должен попасть внутрь строимого маршрута: иначе
+            // маршрут закончится раньше него и, например, НГР останется закрытым.
+            if (r_idx >= 0 && r_idx < next_app)
+            {
+                for (int j = r_idx; j < next_app; ++j)
+                {
+                    const SignalRole role = signalAtEnd(route, steps[j].trajectory, steps[j].dir).role;
+                    if (role == SignalRole::Enter || role == SignalRole::Route || role == SignalRole::Exit)
+                    {
+                        has_train_signal = true;
+                        break;
+                    }
+                }
+            }
+
+            if (r_idx >= 0 && r_idx < next_app
+                && (haulHasSwitches(route, steps, r_idx, next_app) || has_train_signal))
             {
                 rem = steps[next_app].trajectory;
             }
@@ -312,6 +379,17 @@ void timetableApproachRemoval(const Route &route, const PlacedTrain &train,
 QByteArray timetableXml(const PlacedTrain &train, const QStringList &approach,
                         const QStringList &removal)
 {
+    const QString sourceXmlHash = QString::fromLatin1(
+        QCryptographicHash::hash(train.timetable.sourceXml, QCryptographicHash::Sha256).toHex());
+    if (train.timetable.hasUnknownXml && !train.timetable.sourceXml.isEmpty()
+        && !train.timetable.sourceXmlSha256.isEmpty()
+        && sourceXmlHash == train.timetable.sourceXmlSha256
+        && !train.timetable.sourceSemanticSha256.isEmpty()
+        && timetableSemanticFingerprint(train.timetable) == train.timetable.sourceSemanticSha256)
+    {
+        return train.timetable.sourceXml;
+    }
+
     QByteArray data;
     QXmlStreamWriter w(&data);
 
@@ -350,7 +428,10 @@ QByteArray timetableXml(const PlacedTrain &train, const QStringList &approach,
             w.writeTextElement(QStringLiteral("ApproachTraj"), app);
         }
 
-        if (!rem.isEmpty())
+        // Отправление с остановки запускается отдельным timed-trigger в main.lua.
+        // Не дублируем его штатным механизмом RemovalTraj: одновременный запрос
+        // маршрута от расписания и Lua-события приводит к конкурирующим построениям.
+        if (!rem.isEmpty() && (!st.stops() || train.noAutoEvents))
         {
             w.writeTextElement(QStringLiteral("RemovalTraj"), rem);
         }
@@ -401,7 +482,108 @@ ExportPlan planExport(const Route &route, const VehicleCatalog &catalog, const S
     }
 
     plan.scenarioDir = QDir(route.dir()).filePath(QStringLiteral("scenarios/") + info.scenarioName);
-    plan.startTime = (info.startTime >= 0) ? info.startTime : suggestStartTime(scenario);
+    const ScenarioTimeMode effectiveTimeMode = (info.timeMode == ScenarioTimeMode::Automatic && info.startTime >= 0)
+        ? ScenarioTimeMode::TimeOnly : info.timeMode;
+    plan.timeMode = effectiveTimeMode;
+    plan.startDate = info.startDate;
+    plan.startTime = (effectiveTimeMode == ScenarioTimeMode::Automatic)
+        ? suggestStartTime(scenario)
+        : (info.startTime >= 0 ? info.startTime : 12 * 3600);
+
+    if ((effectiveTimeMode == ScenarioTimeMode::DateOnly || effectiveTimeMode == ScenarioTimeMode::DateTime)
+        && !info.startDate.isValid())
+    {
+        plan.errors << QObject::tr("Для режима с календарной датой укажите корректную дату.");
+    }
+    if (effectiveTimeMode == ScenarioTimeMode::DateTime && info.startTime < 0)
+    {
+        plan.errors << QObject::tr("Для режима «Дата и время» укажите время начала игры.");
+    }
+    if (effectiveTimeMode == ScenarioTimeMode::DateOnly && info.startTime < 0)
+    {
+        plan.warnings << QObject::tr("Режим «Только дата» не меняет часы симулятора. Для расчёта проверок редактор условно использует 12:00.");
+    }
+
+    // Профили опираются на сверенные исходники RRS и историю совместимости редактора.
+    if (info.targetRrsVersion == QLatin1String("v1.10.0-devel"))
+    {
+        plan.compatibilityStatus = CompatibilityStatus::Compatible;
+    }
+    else if (info.targetRrsVersion == QLatin1String("1.9.4"))
+    {
+        plan.compatibilityStatus = CompatibilityStatus::CompatibleWithWarnings;
+        if (effectiveTimeMode == ScenarioTimeMode::DateOnly || effectiveTimeMode == ScenarioTimeMode::DateTime)
+        {
+            plan.warnings << QObject::tr("Профиль RRS 1.9.4: наличие setDate/setDateTime в этой версии не подтверждено отдельной проверкой исходников. Проверьте запуск сценария в игре.");
+        }
+        else
+        {
+            plan.warnings << QObject::tr("Профиль RRS 1.9.4: формат составов и общий Lua API совместимы по проверке Stage 33; календарные функции отдельно не проверены.");
+        }
+    }
+    else if (info.targetRrsVersion == QLatin1String("1.9.3"))
+    {
+        bool needsReverseTrain = info.sourceDocument.originalLua.contains(QStringLiteral("reverseTrain"));
+        for (const QString &block : info.opaquePre)
+            needsReverseTrain = needsReverseTrain || block.contains(QStringLiteral("reverseTrain"));
+        for (const QString &block : info.opaquePost)
+            needsReverseTrain = needsReverseTrain || block.contains(QStringLiteral("reverseTrain"));
+        for (const PlacedTrain &t : scenario.trains()) needsReverseTrain = needsReverseTrain || t.isContinuation();
+        for (const ScenarioEvent &e : info.events)
+            for (const EventAction &a : e.actions)
+                needsReverseTrain = needsReverseTrain || a.type == ActionType::ReverseTrain;
+        if (needsReverseTrain)
+        {
+            plan.compatibilityStatus = CompatibilityStatus::Incompatible;
+            plan.errors << QObject::tr("RRS 1.9.3 несовместима с этим сценарием: reverseTrain появился в RRS 1.9.4.");
+        }
+        else
+        {
+            plan.compatibilityStatus = CompatibilityStatus::CompatibleWithWarnings;
+            plan.warnings << QObject::tr("Профиль RRS 1.9.3 не проходил полный E2E-аудит; проверьте сценарий в игре.");
+        }
+    }
+    else
+    {
+        plan.compatibilityStatus = CompatibilityStatus::CompatibleWithWarnings;
+        plan.warnings << QObject::tr("Для целевой версии RRS «%1» нет проверенного профиля совместимости. Экспорт не гарантирует работу сценария.").arg(info.targetRrsVersion);
+    }
+
+    bool hasUnknownTimetableXml = false;
+    bool changedUnknownTimetableXml = false;
+    for (const PlacedTrain &t : scenario.trains())
+    {
+        if (!t.timetable.valid || !t.timetable.hasUnknownXml) continue;
+        hasUnknownTimetableXml = true;
+        const QString sourceXmlHash = QString::fromLatin1(
+            QCryptographicHash::hash(t.timetable.sourceXml, QCryptographicHash::Sha256).toHex());
+        if (t.timetable.sourceXml.isEmpty() || t.timetable.sourceXmlSha256.isEmpty()
+            || sourceXmlHash != t.timetable.sourceXmlSha256
+            || t.timetable.sourceSemanticSha256.isEmpty()
+            || timetableSemanticFingerprint(t.timetable) != t.timetable.sourceSemanticSha256)
+            changedUnknownTimetableXml = true;
+    }
+    const bool hasOpaqueLua = info.sourceDocument.hasOpaqueLua
+        || !info.opaquePre.isEmpty() || !info.opaquePost.isEmpty();
+    const bool sourceUnchanged = sourceLuaIntact(info.sourceDocument)
+        && !info.sourceDocument.baselineModelSha256.isEmpty()
+        && sourceModelFingerprint(info, scenario) == info.sourceDocument.baselineModelSha256;
+    const bool changedOpaqueLua = hasOpaqueLua && !sourceUnchanged;
+    const bool untrackedOpaqueXml = info.sourceDocument.hasOpaqueXml && !hasUnknownTimetableXml;
+    const bool hasUnparsedSource = hasOpaqueLua || info.sourceDocument.hasOpaqueXml || hasUnknownTimetableXml;
+    const bool unsafeRequired = changedOpaqueLua || changedUnknownTimetableXml || untrackedOpaqueXml;
+    if (unsafeRequired && !options.allowUnsafePreservationLoss)
+    {
+        plan.errors << QObject::tr("После импорта обнаружен пользовательский Lua/XML, который нельзя безопасно согласовать с изменённой моделью. Экспорт заблокирован. Отметьте явное подтверждение только если готовы принять риск; исходные файлы будут сохранены отдельно.");
+    }
+    else if (unsafeRequired)
+    {
+        plan.warnings << QObject::tr("Принудительный экспорт: изменённый пользовательский Lua/XML может потерять зависимости или семантику. Исходные файлы будут сохранены отдельно.");
+    }
+    else if (hasUnparsedSource)
+    {
+        plan.warnings << QObject::tr("Нераспознанные конструкции не изменены: исходный main.lua и/или XML расписаний будут сохранены побайтно.");
+    }
 
     if (!options.overwrite && QFileInfo::exists(plan.scenarioDir) && isValidScenarioName(info.scenarioName))
     {
@@ -776,6 +958,20 @@ ExportPlan planExport(const Route &route, const VehicleCatalog &catalog, const S
         }
     }
 
+    if (hasOpaqueLua && sourceUnchanged && !plan.autoEvents.isEmpty())
+    {
+        const QString original = info.sourceDocument.originalLua;
+        const bool hasAutoMarkers = original.contains(QStringLiteral("-- [rse-auto begin]"))
+            && original.contains(QStringLiteral("-- [rse-auto end]"));
+        if (!hasAutoMarkers)
+        {
+            if (!options.allowUnsafePreservationLoss)
+                plan.errors << QObject::tr("В исходном Lua нет безопасного якоря для вставки новых авто-событий. Экспорт заблокирован; включите принудительный режим, чтобы разрешить перестройку файла.");
+            else
+                plan.warnings << QObject::tr("В исходном Lua нет якоря авто-событий: принудительный экспорт может изменить порядок пользовательских конструкций.");
+        }
+    }
+
     plan.files << QStringLiteral("main.lua") << QStringLiteral("README.md");
 
     for (const PlacedTrain &t : scenario.trains())
@@ -835,6 +1031,32 @@ ExportWarningGroups groupExportWarnings(const QStringList &warnings)
 //------------------------------------------------------------------------------
 QString luaMain(const Scenario &scenario, const ExportPlan &plan, const ProjectInfo &info)
 {
+    if ((info.sourceDocument.hasOpaqueLua || !info.opaquePre.isEmpty() || !info.opaquePost.isEmpty())
+        && !info.sourceDocument.originalLua.isEmpty()
+        && sourceLuaIntact(info.sourceDocument)
+        && !info.sourceDocument.baselineModelSha256.isEmpty()
+        && sourceModelFingerprint(info, scenario) == info.sourceDocument.baselineModelSha256)
+    {
+        QString original = info.sourceDocument.originalLua;
+        const QString beginMarker = QStringLiteral("-- [rse-auto begin]");
+        const QString endMarker = QStringLiteral("-- [rse-auto end]");
+        const int begin = original.indexOf(beginMarker);
+        const int end = begin >= 0 ? original.indexOf(endMarker, begin + beginMarker.size()) : -1;
+        if (begin >= 0 && end > begin)
+        {
+            QString replacement;
+            if (!plan.autoEvents.isEmpty())
+            {
+                replacement = beginMarker + QStringLiteral(" триггеры по графикам, создаются редактором\n");
+                replacement += luaEvents(plan.autoEvents, info.events.size() + plan.formationEvents.size());
+                replacement += endMarker + QLatin1Char('\n');
+            }
+            original.replace(begin, end + endMarker.size() - begin, replacement);
+            return original;
+        }
+        if (plan.autoEvents.isEmpty()) return original;
+    }
+
     QString s;
 
     s += QStringLiteral("-- Сценарий «%1»: создан редактором сценариев RRS\n\n").arg(info.scenarioName);
@@ -848,8 +1070,22 @@ QString luaMain(const Scenario &scenario, const ExportPlan &plan, const ProjectI
         s += block.trimmed() + QStringLiteral("\n\n");
     }
 
-    s += QStringLiteral("-- Время начала игры\n");
-    s += QStringLiteral("setTime(%1)\n").arg(luaString(clockText(plan.startTime, true)));
+    s += QStringLiteral("-- Дата и время начала игры\n");
+    switch (plan.timeMode)
+    {
+    case ScenarioTimeMode::Automatic:
+    case ScenarioTimeMode::TimeOnly:
+        s += QStringLiteral("setTime(%1)\n").arg(luaString(clockText(plan.startTime, true)));
+        break;
+    case ScenarioTimeMode::DateOnly:
+        s += QStringLiteral("setDate(%1)\n").arg(luaString(plan.startDate.toString(QStringLiteral("dd.MM.yyyy"))));
+        break;
+    case ScenarioTimeMode::DateTime:
+        s += QStringLiteral("setDateTime(%1)\n").arg(luaString(
+            plan.startDate.toString(QStringLiteral("dd.MM.yyyy")) + QLatin1Char(' ')
+            + clockText(plan.startTime, true)));
+        break;
+    }
 
     for (const ExportTrain &et : plan.trains)
     {
@@ -902,8 +1138,17 @@ QString readmeText(const Scenario &scenario, const ExportPlan &plan, const Proje
         s += info.description.trimmed() + QStringLiteral("\n\n");
     }
 
+    QString startLabel;
+    if (plan.timeMode == ScenarioTimeMode::DateOnly)
+        startLabel = plan.startDate.toString(QStringLiteral("dd.MM.yyyy")) + QStringLiteral(" (время не меняется)");
+    else if (plan.timeMode == ScenarioTimeMode::DateTime)
+        startLabel = plan.startDate.toString(QStringLiteral("dd.MM.yyyy")) + QLatin1Char(' ')
+            + clockText(plan.startTime, false);
+    else
+        startLabel = clockText(plan.startTime, false);
+
     s += QStringLiteral("Маршрут: %1. Начало игры: %2.\n\n")
-         .arg(route.title(), clockText(plan.startTime, false));
+         .arg(route.title(), startLabel);
 
     const QVector<ScenarioEvent> all_events = info.events + plan.formationEvents + plan.autoEvents;
 
@@ -1042,6 +1287,19 @@ bool writeExport(const Route &route, const VehicleCatalog &catalog, const Scenar
 
     const QDir dir(plan.scenarioDir);
 
+    // При принудительном экспорте сохраняем исходный импортированный Lua отдельным файлом,
+    // даже если сценарий экспортируется в новый каталог.
+    const QByteArray importedLuaBytes = options.info.sourceDocument.originalLuaBytes.isEmpty()
+        ? options.info.sourceDocument.originalLua.toUtf8() : options.info.sourceDocument.originalLuaBytes;
+    if (options.allowUnsafePreservationLoss && !importedLuaBytes.isEmpty())
+    {
+        const QString originalPath = dir.filePath(QStringLiteral("main.lua.rse-original"));
+        if (!QFileInfo::exists(originalPath))
+        {
+            if (!write(originalPath, importedLuaBytes)) return false;
+        }
+    }
+
     // Резервная копия предыдущей версии main.lua (этап 19, аудит 4.4): если файл есть
     // и его содержимое отличается от нового, прежняя версия сохраняется рядом
     {
@@ -1104,8 +1362,25 @@ bool writeExport(const Route &route, const VehicleCatalog &catalog, const Scenar
         // игры: движок строит маршруты по графику для любого поезда - и с
         // автоведением, и без него, а события по триггерам остаются страховкой
 
-        if (!write(dir.filePath(QStringLiteral("timetable/%1.xml").arg(t.name)),
-                   timetableXml(t, approach, removal)))
+        const QString timetablePath = dir.filePath(QStringLiteral("timetable/%1.xml").arg(t.name));
+        if (options.allowUnsafePreservationLoss && t.timetable.hasUnknownXml
+            && !t.timetable.sourceXml.isEmpty())
+        {
+            const QString backupPath = timetablePath + QStringLiteral(".rse-original");
+            if (!QFileInfo::exists(backupPath))
+            {
+                if (QFileInfo::exists(timetablePath))
+                {
+                    if (!QFile::copy(timetablePath, backupPath))
+                        return fail(QObject::tr("Не удалось сохранить исходное расписание %1.").arg(timetablePath));
+                }
+                else if (!write(backupPath, t.timetable.sourceXml))
+                {
+                    return false;
+                }
+            }
+        }
+        if (!write(timetablePath, timetableXml(t, approach, removal)))
         {
             return false;
         }

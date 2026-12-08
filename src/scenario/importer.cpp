@@ -2,6 +2,7 @@
 
 #include    "scenario/consist.h"
 
+#include    <QCryptographicHash>
 #include    <QDir>
 #include    <QFile>
 #include    <QFileInfo>
@@ -749,15 +750,22 @@ ImportResult importLua(const Route &route, const VehicleCatalog &catalog, const 
     Q_UNUSED(route);
 
     ImportResult res;
+    res.info.sourceDocument.originalLua = lua_text;
+    res.info.sourceDocument.originalLuaSha256 = QString::fromLatin1(
+        QCryptographicHash::hash(lua_text.toUtf8(), QCryptographicHash::Sha256).toHex());
 
     // Триггеры, созданные самим редактором по графикам, не часть сценария пользователя
     QString text = lua_text;
     const int a = text.indexOf(QStringLiteral("-- [rse-auto begin]"));
     const int b = text.indexOf(QStringLiteral("-- [rse-auto end]"));
+    int removedAutoLength = 0;
+    int removedAutoLines = 0;
 
     if (a >= 0 && b > a)
     {
-        text.remove(a, b + QStringLiteral("-- [rse-auto end]").size() - a);
+        removedAutoLength = b + QStringLiteral("-- [rse-auto end]").size() - a;
+        removedAutoLines = text.mid(a, removedAutoLength).count(QLatin1Char('\n'));
+        text.remove(a, removedAutoLength);
     }
 
     const Lexed L = lex(text);
@@ -780,6 +788,8 @@ ImportResult importLua(const Route &route, const VehicleCatalog &catalog, const 
     QVector<QPair<int, QString>> const_blocks;  // то же для констант
 
     int start_time = -1;
+    bool parsedDate = false;
+    bool parsedTime = false;
     int prev_end_char = 0;
     int recognized_trains = 0;
 
@@ -802,7 +812,20 @@ ImportResult importLua(const Route &route, const VehicleCatalog &catalog, const 
 
         auto keep = [&](bool as_pre)
         {
-            (as_pre ? pre : post) << trimBlock(raw_with_comments);
+            const QString preserved = trimBlock(raw_with_comments);
+            (as_pre ? pre : post) << preserved;
+
+            SourceNode node;
+            node.id = QStringLiteral("lua-%1-%2").arg(char_start).arg(char_end);
+            node.sourcePath = QStringLiteral("main.lua");
+            node.order = res.info.sourceDocument.nodes.size();
+            const int offsetBias = (removedAutoLength > 0 && char_start >= a) ? removedAutoLength : 0;
+            const int lineBias = (removedAutoLength > 0 && char_start >= a) ? removedAutoLines : 0;
+            node.startOffset = char_start + offsetBias;
+            node.endOffset = char_end + offsetBias;
+            node.line = T[r.a].line + 1 + lineBias;
+            node.rawText = preserved;
+            res.info.sourceDocument.nodes.push_back(node);
         };
 
         QString title;
@@ -1052,13 +1075,59 @@ ImportResult importLua(const Route &route, const VehicleCatalog &catalog, const 
             {
                 const int sec = parseClock(tm, &ok);
 
-                if (ok && start_time < 0)
+                if (ok)
                 {
                     start_time = sec;
+                    parsedTime = true;
+                    res.info.timeMode = parsedDate ? ScenarioTimeMode::DateTime : ScenarioTimeMode::TimeOnly;
                     continue;
                 }
             }
 
+            keep(false);
+            continue;
+        }
+
+        // setDate("dd.mm.yyyy")
+        if (is_call && name == QLatin1String("setDate") && args.size() == 1)
+        {
+            QString dateText;
+            if (P.str(args[0], &dateText))
+            {
+                const QDate date = QDate::fromString(dateText, QStringLiteral("dd.MM.yyyy"));
+                if (date.isValid())
+                {
+                    parsedDate = true;
+                    res.info.startDate = date;
+                    res.info.timeMode = parsedTime ? ScenarioTimeMode::DateTime : ScenarioTimeMode::DateOnly;
+                    continue;
+                }
+            }
+            keep(false);
+            continue;
+        }
+
+        // setDateTime("dd.mm.yyyy hh:mm:ss")
+        if (is_call && name == QLatin1String("setDateTime") && args.size() == 1)
+        {
+            QString dateTimeText;
+            if (P.str(args[0], &dateTimeText))
+            {
+                const QStringList parts = dateTimeText.trimmed().split(QRegularExpression(QStringLiteral("\\s+")));
+                bool timeOk = false;
+                const QDate date = parts.size() == 2
+                    ? QDate::fromString(parts[0], QStringLiteral("dd.MM.yyyy")) : QDate();
+                const int sec = parts.size() == 2 ? parseClock(parts[1], &timeOk) : -1;
+                if (date.isValid() && timeOk)
+                {
+                    parsedDate = true;
+                    parsedTime = true;
+                    res.info.timeMode = ScenarioTimeMode::DateTime;
+                    res.info.startDate = date;
+                    start_time = sec;
+                    continue;
+                }
+            }
             keep(false);
             continue;
         }
@@ -1268,8 +1337,25 @@ ImportResult importLua(const Route &route, const VehicleCatalog &catalog, const 
     res.info.opaquePost = post;
     res.info.events = events;
     res.info.startTime = start_time;
+    res.info.sourceDocument.hasOpaqueLua = !pre_kept.isEmpty() || !post.isEmpty();
 
-    if (start_time < 0)
+    // Эвристические ссылки: фиксируем только явные совпадения с именами переменных поездов.
+    // Это не считается полным анализом Lua и используется исключительно как подсказка.
+    for (SourceNode &node : res.info.sourceDocument.nodes)
+    {
+        for (auto it = P.trains.constBegin(); it != P.trains.constEnd(); ++it)
+        {
+            if (containsIdent(node.rawText, it.key())) node.dependencies << (QStringLiteral("train-var:") + it.key());
+        }
+    }
+    if (res.info.sourceDocument.hasOpaqueLua)
+    {
+        const QString warning = QObject::tr("В main.lua есть конструкции Lua, которые редактор не интерпретирует; зависимости определяются только эвристически.");
+        res.info.sourceDocument.warnings << warning;
+        res.warnings << warning;
+    }
+
+    if (start_time < 0 && res.info.timeMode != ScenarioTimeMode::DateOnly)
     {
         res.warnings << QObject::tr("В main.lua нет setTime — при экспорте время начала будет выбрано автоматически.");
     }
@@ -1281,6 +1367,7 @@ ImportResult importLua(const Route &route, const VehicleCatalog &catalog, const 
     res.notes << QObject::tr("Поездов распознано: %1; событий: %2; блоков Lua сохранено как есть: %3.")
                  .arg(res.trainsRecognized).arg(res.eventsRecognized).arg(res.opaqueBlocks);
 
+    res.info.sourceDocument.baselineModelSha256 = sourceModelFingerprint(res.info, res.scenario);
     res.ok = true;
 
     return res;
@@ -1307,7 +1394,17 @@ bool readTimetable(const QString &path, Timetable *tt, QString *error)
         return false;
     }
 
-    QXmlStreamReader xml(&f);
+    const QByteArray sourceBytes = f.readAll();
+    tt->sourceXml = sourceBytes;
+    tt->sourceXmlSha256 = QString::fromLatin1(
+        QCryptographicHash::hash(sourceBytes, QCryptographicHash::Sha256).toHex());
+    QXmlStreamReader xml(sourceBytes);
+    const QSet<QString> knownElements = {
+        QStringLiteral("Config"), QStringLiteral("Station"), QStringLiteral("Name"),
+        QStringLiteral("ArrivalTime"), QStringLiteral("DepartureTime"), QStringLiteral("TargetTraj"),
+        QStringLiteral("TargetCoord"), QStringLiteral("ApproachTraj"), QStringLiteral("RemovalTraj"),
+        QStringLiteral("IsRightPlatform"), QStringLiteral("IsLeftPlatform"), QStringLiteral("IsVisible")
+    };
 
     TimetableStation cur;
     bool in_station = false;
@@ -1315,12 +1412,38 @@ bool readTimetable(const QString &path, Timetable *tt, QString *error)
     QString departure;
     QString field;
 
+    auto readSimpleText = [&]()
+    {
+        QString value;
+        while (!xml.atEnd())
+        {
+            xml.readNext();
+            if (xml.isCharacters()) value += xml.text().toString();
+            else if (xml.isStartElement())
+            {
+                tt->hasUnknownXml = true;
+                xml.skipCurrentElement();
+            }
+            else if (xml.isEndElement()) break;
+        }
+        return value.trimmed();
+    };
+
     while (!xml.atEnd())
     {
         xml.readNext();
 
         if (xml.isStartElement())
         {
+            const QString elementName = xml.name().toString();
+            if (!knownElements.contains(elementName))
+            {
+                tt->hasUnknownXml = true;
+                xml.skipCurrentElement();
+                continue;
+            }
+            if (!xml.attributes().isEmpty()) tt->hasUnknownXml = true;
+
             if (xml.name() == QLatin1String("Station"))
             {
                 cur = TimetableStation();
@@ -1332,7 +1455,7 @@ bool readTimetable(const QString &path, Timetable *tt, QString *error)
             {
                 field = xml.name().toString();
 
-                const QString v = xml.readElementText().trimmed();
+                const QString v = readSimpleText();
 
                 if (field == QLatin1String("Name")) cur.name = v;
                 else if (field == QLatin1String("ArrivalTime")) arrival = v;
@@ -1395,6 +1518,7 @@ bool readTimetable(const QString &path, Timetable *tt, QString *error)
     tt->startTime = tt->stations.first().departure;
     tt->endTrajectory = tt->stations.last().targetTrajectory;
     tt->endCoord = tt->stations.last().targetCoord;
+    tt->sourceSemanticSha256 = timetableSemanticFingerprint(*tt);
 
     return true;
 }
@@ -1418,7 +1542,11 @@ ImportResult importScenario(const Route &route, const VehicleCatalog &catalog,
         return res;
     }
 
-    res = importLua(route, catalog, QString::fromUtf8(f.readAll()));
+    const QByteArray mainLuaBytes = f.readAll();
+    res = importLua(route, catalog, QString::fromUtf8(mainLuaBytes));
+    res.info.sourceDocument.originalLuaBytes = mainLuaBytes;
+    res.info.sourceDocument.originalLuaSha256 = QString::fromLatin1(
+        QCryptographicHash::hash(mainLuaBytes, QCryptographicHash::Sha256).toHex());
 
     if (!res.ok)
     {
@@ -1444,6 +1572,13 @@ ImportResult importScenario(const Route &route, const VehicleCatalog &catalog,
         if (readTimetable(path, &tt, &err))
         {
             t.timetable = tt;
+            if (tt.hasUnknownXml)
+            {
+                res.info.sourceDocument.hasOpaqueXml = true;
+                const QString warning = QObject::tr("Расписание «%1» содержит неизвестные XML-элементы или атрибуты; они будут сохранены без изменений, пока распознанные поля не редактируются.").arg(t.name);
+                res.info.sourceDocument.warnings << warning;
+                res.warnings << warning;
+            }
             res.scenario.replace(i, t);
             res.notes << QObject::tr("Расписание поезда «%1»: станций %2.").arg(t.name).arg(tt.stations.size());
         }
@@ -1481,6 +1616,12 @@ ImportResult importScenario(const Route &route, const VehicleCatalog &catalog,
         res.info.description = lines.join(QLatin1Char('\n')).trimmed();
     }
 
+    if (route.isLoaded())
+    {
+        res.info.routeDir = QDir(route.dir()).absolutePath();
+        res.info.gameRoot = catalog.gameRoot();
+    }
+
     // Сценарий лежит в каталоге другого маршрута
     if (route.isLoaded())
     {
@@ -1493,6 +1634,7 @@ ImportResult importScenario(const Route &route, const VehicleCatalog &catalog,
         }
     }
 
+    res.info.sourceDocument.baselineModelSha256 = sourceModelFingerprint(res.info, res.scenario);
     return res;
 }
 

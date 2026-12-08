@@ -1,9 +1,46 @@
 #include    "scenario/scenario.h"
 
+#include    <QCryptographicHash>
+#include    <QJsonArray>
+#include    <QJsonDocument>
+#include    <QJsonObject>
+
 #include    <algorithm>
 
 namespace rse
 {
+
+QString timetableSemanticFingerprint(const Timetable &tt)
+{
+    QJsonObject root;
+    root["valid"] = tt.valid;
+    root["start"] = tt.startTime;
+    root["end_traj"] = tt.endTrajectory;
+    root["end_coord"] = tt.endCoord;
+    root["extra"] = tt.totalExtraMin;
+    QJsonArray stations;
+    for (const TimetableStation &st : tt.stations)
+    {
+        QJsonObject o;
+        o["name"] = st.name;
+        o["arrival"] = st.arrival;
+        o["departure"] = st.departure;
+        o["traj"] = st.targetTrajectory;
+        o["coord"] = st.targetCoord;
+        o["approach"] = st.approachTrajectory;
+        o["removal"] = st.removalTrajectory;
+        o["right"] = st.rightPlatform;
+        o["left"] = st.leftPlatform;
+        o["visible"] = st.visible;
+        o["extra_min"] = st.extraMin;
+        o["manual_arrival"] = st.manualArrival;
+        o["manual_departure"] = st.manualDeparture;
+        stations.append(o);
+    }
+    root["stations"] = stations;
+    const QByteArray data = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+}
 
 //------------------------------------------------------------------------------
 //

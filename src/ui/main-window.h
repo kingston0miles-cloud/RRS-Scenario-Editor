@@ -18,6 +18,7 @@ class QLabel;
 class QPushButton;
 class QAction;
 class QDockWidget;
+class QToolBar;
 
 namespace rse
 {
@@ -299,8 +300,14 @@ private:
     QPushButton *warnings_button_ = nullptr;
     QLabel *info_label_ = nullptr;
     QAction *warnings_action_ = nullptr;
+    QToolBar *main_toolbar_ = nullptr;
+    QAction *open_route_action_ = nullptr;
+    QAction *save_project_action_ = nullptr;
+    QAction *export_action_ = nullptr;
+    QAction *check_action_ = nullptr;
 
     void createActions();
+    void createMainToolBar();
 
     /// Разделы главного меню
     void createFileMenu();

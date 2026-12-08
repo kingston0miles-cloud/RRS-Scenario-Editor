@@ -65,23 +65,40 @@ EndSignal signalAtEnd(const Route &route, const QString &trajectory, int dir)
 //------------------------------------------------------------------------------
 //
 //------------------------------------------------------------------------------
+bool pathStepContains(const PathStep &step, double coord, double epsilon)
+{
+    return coord >= std::min(step.from, step.to) - epsilon
+        && coord <= std::max(step.from, step.to) + epsilon;
+}
+
+//------------------------------------------------------------------------------
+//
+//------------------------------------------------------------------------------
 QVector<PathStep> stepsOf(const Route &route, const PathResult &path)
 {
+    Q_UNUSED(route);
     QVector<PathStep> steps;
 
     for (const PathSegment &seg : path.segments)
     {
-        if (!steps.isEmpty() && steps.last().trajectory == seg.trajectory)
+        // Соседние сегменты одной траектории объединяем только если это один
+        // непрерывный проход в том же направлении. Сам факт совпадения имени
+        // траектории недостаточен: маршрут может вернуться на неё позднее.
+        if (!steps.isEmpty() && steps.last().trajectory == seg.trajectory
+            && steps.last().dir == seg.dir
+            && std::abs(steps.last().to - seg.from) <= 1e-3)
         {
+            steps.last().to = seg.to;
+            steps.last().length += std::abs(seg.to - seg.from);
             continue;
         }
 
         PathStep st;
         st.trajectory = seg.trajectory;
         st.dir = seg.dir;
-
-        const TrajectoryData *t = route.find(seg.trajectory);
-        st.length = (t != nullptr) ? t->length : 0.0;
+        st.from = seg.from;
+        st.to = seg.to;
+        st.length = seg.length();
 
         steps.push_back(st);
     }

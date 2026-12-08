@@ -149,6 +149,53 @@ private slots:
         QVERIFY(plan.files.contains("timetable/Поезд 1.xml"));
     }
 
+    void dateTimeExportAndUnsafeSourceGuard()
+    {
+        ExportOptions opt;
+        opt.info.scenarioName = "date_time_demo";
+        opt.info.timeMode = ScenarioTimeMode::DateTime;
+        opt.info.startDate = QDate(2026, 3, 15);
+        opt.info.startTime = 6 * 3600 + 7 * 60 + 8;
+        const ExportPlan plan = planExport(route_, catalog_, scenario_, opt);
+        QVERIFY2(plan.ok(), qPrintable(plan.errors.join("; ")));
+        const QString lua = luaMain(scenario_, plan, opt.info);
+        QVERIFY(lua.contains("setDateTime(\"15.03.2026 06:07:08\")"));
+        QVERIFY(readmeText(scenario_, plan, opt.info, route_).contains("15.03.2026 06:07:08"));
+        QCOMPARE(plan.compatibilityStatus, CompatibilityStatus::Compatible);
+
+        opt.info.timeMode = ScenarioTimeMode::DateOnly;
+        opt.info.startTime = -1;
+        const ExportPlan dateOnlyPlan = planExport(route_, catalog_, scenario_, opt);
+        QVERIFY2(dateOnlyPlan.ok(), qPrintable(dateOnlyPlan.errors.join("; ")));
+        QVERIFY(luaMain(scenario_, dateOnlyPlan, opt.info).contains("setDate(\"15.03.2026\")"));
+        QVERIFY(readmeText(scenario_, dateOnlyPlan, opt.info, route_).contains("время не меняется"));
+
+        opt.info.timeMode = ScenarioTimeMode::DateTime;
+        opt.info.startTime = 6 * 3600 + 7 * 60 + 8;
+        opt.info.targetRrsVersion = QStringLiteral("1.9.4");
+        const ExportPlan legacyPlan = planExport(route_, catalog_, scenario_, opt);
+        QCOMPARE(legacyPlan.compatibilityStatus, CompatibilityStatus::CompatibleWithWarnings);
+        QVERIFY(!legacyPlan.warnings.isEmpty());
+
+        ExportOptions tooOld = opt;
+        tooOld.info.targetRrsVersion = QStringLiteral("1.9.3");
+        ScenarioEvent reverseEvent;
+        EventAction reverseAction;
+        reverseAction.type = ActionType::ReverseTrain;
+        reverseEvent.actions << reverseAction;
+        tooOld.info.events << reverseEvent;
+        const ExportPlan incompatible = planExport(route_, catalog_, scenario_, tooOld);
+        QCOMPARE(incompatible.compatibilityStatus, CompatibilityStatus::Incompatible);
+
+        opt.info.sourceDocument.hasOpaqueLua = true;
+        const ExportPlan blocked = planExport(route_, catalog_, scenario_, opt);
+        QVERIFY(!blocked.ok());
+        opt.allowUnsafePreservationLoss = true;
+        const ExportPlan forced = planExport(route_, catalog_, scenario_, opt);
+        QVERIFY2(forced.ok(), qPrintable(forced.errors.join("; ")));
+        QVERIFY(!forced.warnings.isEmpty());
+    }
+
     void planAndWrite()
     {
         ExportOptions opt;
@@ -186,8 +233,17 @@ private slots:
         QCOMPARE(xml.count("<DepartureTime>"), 2);
         QVERIFY(xml.contains("<TargetTraj>U</TargetTraj>"));
         QVERIFY(xml.contains("<TargetCoord>300.0</TargetCoord>"));
-        // Станция B на T, дальше путь идёт на U
-        QVERIFY(xml.contains("<RemovalTraj>U</RemovalTraj>"));
+        // Приём задаётся ApproachTraj, отправление со стоянки — Lua timed-trigger.
+        // RemovalTraj на остановке не записывается, чтобы не запрашивать один маршрут дважды.
+        QVERIFY(xml.contains("<ApproachTraj>"));
+        const int stopRow = xml.indexOf("<Name>B</Name>");
+        QVERIFY(stopRow >= 0);
+        const int stopEnd = xml.indexOf("</Station>", stopRow);
+        QVERIFY(stopEnd > stopRow);
+        QVERIFY(!xml.mid(stopRow, stopEnd - stopRow).contains("<RemovalTraj>"));
+        const QString main = readFile(routeDir() + "/scenarios/demo/main.lua");
+        QVERIFY(main.contains("Отправление: Поезд 1"));
+        QVERIFY(main.contains("buildTrainRoute("));
 
         QVERIFY(readFile(routeDir() + "/scenarios/demo/README.md").contains("Описание сценария"));
 
@@ -274,9 +330,112 @@ private slots:
 
         const QString xml = readFile(routeDir() + "/scenarios/demo-order/timetable/Поезд 1.xml");
         QVERIFY(xml.contains("<ApproachTraj>"));
-        QVERIFY(xml.contains("<RemovalTraj>"));
-        // Ручные значения станций не теряются и совпадают с расчётом
-        QVERIFY(xml.contains("<RemovalTraj>U</RemovalTraj>"));
+        // На остановке B выходной маршрут открывает событие отправления,
+        // поэтому в её XML-строке не должно быть второго запроса.
+        const int stopRow = xml.indexOf("<Name>B</Name>");
+        QVERIFY(stopRow >= 0);
+        const int stopEnd = xml.indexOf("</Station>", stopRow);
+        QVERIFY(stopEnd > stopRow);
+        QVERIFY(!xml.mid(stopRow, stopEnd - stopRow).contains("<RemovalTraj>"));
+        QVERIFY(lua.contains("Отправление:"));
+    }
+
+    void removalExtendsAcrossIntermediateRouteSignal()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        writeFile(root + "/topology/trajectories/S.traj", "0 0 0 0\n0 100 0 100\n");
+        writeFile(root + "/topology/trajectories/T.traj", "0 100 0 0\n0 1100 0 1000\n");
+        writeFile(root + "/topology/trajectories/H1.traj", "0 1100 0 0\n0 1600 0 500\n");
+        writeFile(root + "/topology/trajectories/H2.traj", "0 1600 0 0\n0 2100 0 500\n");
+        writeFile(root + "/topology/trajectories/H3.traj", "0 2100 0 0\n0 2600 0 500\n");
+        writeFile(root + "/topology/trajectories/U.traj", "0 2600 0 0\n0 3100 0 500\n");
+        writeFile(root + "/topology/topology.xml",
+                  "<?xml version=\"1.0\"?><Config>"
+                  "<Switch><Name>s0</Name><bwdPlusTraj>S</bwdPlusTraj><fwdPlusTraj>T</fwdPlusTraj>"
+                  "<SignalLiterFwd>Ч</SignalLiterFwd><SignalModelFwd>ab_entr</SignalModelFwd></Switch>"
+                  "<Switch><Name>s1</Name><bwdPlusTraj>T</bwdPlusTraj><fwdPlusTraj>H1</fwdPlusTraj>"
+                  "<SignalLiterFwd>Н</SignalLiterFwd><SignalModelFwd>ab_exit</SignalModelFwd></Switch>"
+                  "<Switch><Name>s2</Name><bwdPlusTraj>H1</bwdPlusTraj><fwdPlusTraj>H2</fwdPlusTraj>"
+                  "<SignalLiterFwd>НГР</SignalLiterFwd><SignalModelFwd>ab_rout</SignalModelFwd></Switch>"
+                  "<Switch><Name>s3</Name><bwdPlusTraj>H2</bwdPlusTraj><fwdPlusTraj>H3</fwdPlusTraj></Switch>"
+                  "<Switch><Name>s4</Name><bwdPlusTraj>H3</bwdPlusTraj><fwdPlusTraj>U</fwdPlusTraj>"
+                  "<SignalLiterFwd>Ч2</SignalLiterFwd><SignalModelFwd>ab_entr</SignalModelFwd></Switch>"
+                  "</Config>");
+
+        Route route;
+        QVERIFY2(route.load(root), qPrintable(route.errorString()));
+
+        PlacedTrain t;
+        t.trajectory = "S";
+        t.coord = 50.0;
+        t.dir = 1;
+        t.timetable.valid = true;
+        auto station = [](const QString &name, int arrival, int departure,
+                          const QString &trajectory, double coord)
+        {
+            TimetableStation st;
+            st.name = name;
+            st.arrival = arrival;
+            st.departure = departure;
+            st.targetTrajectory = trajectory;
+            st.targetCoord = coord;
+            return st;
+        };
+        t.timetable.stations = {
+            station("A", 12 * 3600, 12 * 3600 + 60, "T", 500.0),
+            station("B", 12 * 3600 + 600, 12 * 3600 + 600, "U", 250.0)
+        };
+
+        QStringList approach;
+        QStringList removal;
+        timetableApproachRemoval(route, t, &approach, &removal);
+        QCOMPARE(removal.size(), 2);
+        // НГР стоит на H1, у которого нет ответвления. Маршрут всё равно
+        // должен быть продлён до подхода следующей станции (H2), даже если
+        // между НГР и входным светофором есть ещё один участок перегона.
+        QCOMPARE(removal[0], QStringLiteral("H2"));
+    }
+
+    void stopDepartureUsesLuaInsteadOfRemovalTraj()
+    {
+        Scenario sc;
+        PlacedTrain t = scenario_.trains()[0];
+        t.autoMode = true;
+        sc.add(t);
+
+        ExportOptions opt;
+        opt.info.scenarioName = "stop-departure";
+        opt.autoTriggers = false;
+
+        const ExportPlan plan = planExport(route_, catalog_, sc, opt);
+        QVERIFY2(plan.ok(), qPrintable(plan.errors.join("; ")));
+
+        bool departureRoute = false;
+        for (const ScenarioEvent &event : plan.autoEvents)
+        {
+            if (!event.title.startsWith("Отправление:")) continue;
+            for (const EventAction &action : event.actions)
+            {
+                departureRoute = departureRoute || action.type == ActionType::BuildTrainRoute;
+            }
+        }
+        QVERIFY(departureRoute);
+
+        QString err;
+        QVERIFY2(writeExport(route_, catalog_, sc, plan, opt, &err), qPrintable(err));
+        const QString xml = readFile(routeDir() + "/scenarios/stop-departure/timetable/Поезд 1.xml");
+        QVERIFY(xml.contains("<ApproachTraj>"));
+        const int stopRow = xml.indexOf("<Name>B</Name>");
+        QVERIFY(stopRow >= 0);
+        const int stopEnd = xml.indexOf("</Station>", stopRow);
+        QVERIFY(stopEnd > stopRow);
+        QVERIFY(!xml.mid(stopRow, stopEnd - stopRow).contains("<RemovalTraj>"));
+
+        const QString lua = readFile(routeDir() + "/scenarios/stop-departure/main.lua");
+        QVERIFY(lua.contains("Отправление: Поезд 1"));
+        QVERIFY(lua.contains("buildTrainRoute("));
     }
 
     void nonBotTimetableKeepsMandatoryRouteEvents()
@@ -565,6 +724,9 @@ private slots:
         info.scenarioName = "demo";
         info.description = "Текст";
         info.startTime = 43200;
+        info.timeMode = ScenarioTimeMode::DateTime;
+        info.startDate = QDate(2026, 3, 15);
+        info.targetRrsVersion = QStringLiteral("1.9.4");
         info.routeDir = routeDir();
         info.gameRoot = dir_.path();
         info.exportedMainSha256 = QStringLiteral("abc123");
@@ -583,6 +745,9 @@ private slots:
         QCOMPARE(got.scenarioName, info.scenarioName);
         QCOMPARE(got.description, info.description);
         QCOMPARE(got.startTime, 43200);
+        QCOMPARE(got.timeMode, ScenarioTimeMode::DateTime);
+        QCOMPARE(got.startDate, QDate(2026, 3, 15));
+        QCOMPARE(got.targetRrsVersion, QStringLiteral("1.9.4"));
         QCOMPARE(got.exportedMainSha256, QStringLiteral("abc123"));
         QCOMPARE(got.exportedAt, qint64(1763900000));
         QCOMPARE(QDir(got.routeDir).canonicalPath(), QDir(routeDir()).canonicalPath());

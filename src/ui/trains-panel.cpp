@@ -21,14 +21,19 @@ TrainsPanel::TrainsPanel(QWidget *parent)
     : QWidget(parent)
 {
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(4, 4, 4, 4);
+    layout->setContentsMargins(8, 8, 8, 8);
+    layout->setSpacing(8);
 
     tree_ = new QTreeWidget(this);
     tree_->setRootIsDecorated(false);
+    tree_->setAlternatingRowColors(true);
+    tree_->setUniformRowHeights(true);
+    tree_->setSelectionBehavior(QAbstractItemView::SelectRows);
     tree_->setHeaderLabels({ tr("Имя"), tr("Состав"), tr("Путь"), tr("Координата"),
                              tr("Направление"), tr("Бот"), tr("График") });
     tree_->setSelectionMode(QAbstractItemView::SingleSelection);
     tree_->header()->setStretchLastSection(false);
+    tree_->setIndentation(12);
     tree_->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
     layout->addWidget(tree_, 1);
 

@@ -484,6 +484,15 @@ void TestScenario::pathAcrossSwitches()
     QVERIFY(r.found);
     QCOMPARE(r.segments.last().trajectory, QString("C"));
 
+    // Цель ровно в точке входа на B: нулевой конечный сегмент не должен
+    // теряться, потому что TargetTraj/TargetCoord указывают именно на B.
+    r = findPath(route_, "A", 10.0, 1, "B", 0.0);
+    QVERIFY2(r.found, qPrintable(r.error));
+    QCOMPARE(r.segments.size(), 2);
+    QCOMPARE(r.segments.last().trajectory, QString("B"));
+    QCOMPARE(r.segments.last().from, 0.0);
+    QCOMPARE(r.segments.last().to, 0.0);
+
     // A -> B -> F (F примыкает концом, въезд в обратном направлении)
     r = findPath(route_, "A", 0.0, 1, "F", 40.0);
     QVERIFY2(r.found, qPrintable(r.error));

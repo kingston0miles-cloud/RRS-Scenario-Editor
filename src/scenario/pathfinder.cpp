@@ -228,7 +228,10 @@ PathResult findPath(const Route &route, const QString &traj0, double coord0, int
             seg.to = (n.state.dir > 0) ? traj->length : 0.0;
         }
 
-        if (seg.length() > 1e-6 || res.segments.isEmpty())
+        // Нулевая конечная секция всё равно несёт важную информацию: цель
+        // может находиться ровно в точке входа на новую траекторию. Не теряем
+        // её, иначе потребитель пути не сможет сопоставить TargetTraj/TargetCoord.
+        if (seg.length() > 1e-6 || res.segments.isEmpty() || i + 1 == chain.size())
         {
             res.segments.push_back(seg);
         }
